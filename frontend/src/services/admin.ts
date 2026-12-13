@@ -8,7 +8,7 @@ export const REASON_MAX = 1000;
 export type Decision = "approve" | "reject";
 
 /** Older applications may lack a name, type, or other review details. */
-export type AdminApplication = Omit<Partial<ProfessionalProfile>, "additional_data"> & { professional_id: string; created_at?: unknown; verification_document_paths?: string[]; email?: string; additional_data?: unknown };
+export type AdminApplication = Omit<Partial<ProfessionalProfile>, "additional_data"> & { professional_id: string; created_at?: unknown; verification_document_paths?: string[]; verification_file_ids?: string[]; email?: string; additional_data?: unknown };
 
 /** The reason is required for approve as well as reject, and the applicant can read it. */
 export function reasonProblem(reason: string): string {

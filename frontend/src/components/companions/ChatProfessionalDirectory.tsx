@@ -1,5 +1,7 @@
 "use client";
 
+import { StoredPhoto } from "@/components/shared/FileUpload";
+
 import { MessageSquare, Phone, Video } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -83,7 +85,8 @@ export function ChatProfessionalDirectory() {
               type === "audio" ? professional.audio_call_enabled : professional.video_call_enabled);
             return (
               <li key={professional.id} className="flex flex-wrap items-center gap-3 px-4 py-4">
-                <Avatar id={professional.id} name={name} className="size-12" />
+                <StoredPhoto key={professional.photo_file_id} fileId={professional.photo_file_id} className="size-12 rounded-full object-cover"
+                  fallback={<Avatar id={professional.id} name={name} className="size-12" />} />
                 <div className="min-w-0 flex-1">
                   <h3 className="line-clamp-2 font-bold wrap-anywhere">{name}</h3>
                   <p className="flex items-center gap-1.5 text-sm text-muted-foreground">

@@ -9,6 +9,8 @@ import secrets
 import threading
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -40,6 +42,11 @@ firebase_app = firebase_admin.initialize_app(EmulatorCredential(), {
 from firebase import db
 from main import app, fastapi_app
 from fastapi.testclient import TestClient
+from botocore.response import StreamingBody
+from pypdf import PdfWriter
+from routes.storage import get_storage
+from services.s3_storage import S3Storage
+from config import StorageSettings
 
 assert db.project == PROJECT
 fastapi_app.state.day3_simulation = True
@@ -47,6 +54,7 @@ prefix = "day3_" + secrets.token_hex(6)
 password = secrets.token_urlsafe(24)
 uids = []
 tokens = {}
+file_ids = []
 passed = 0
 
 def check(label, condition):
@@ -160,8 +168,7 @@ def check_auth():
     application = {"title": "Test clinician", "specialization": ["Listening"], "bio": "",
                    "qualifications": ["Test qualification"], "applicant_type": "therapist",
                    "display_name": "Test applicant", "languages": ["English"], "registration_number": "TEST-1"}
-    check("customer can apply once", call("applicant", "POST", "/professionals/apply", application).status_code == 201
-          and call("applicant", "POST", "/professionals/apply", application).status_code == 409)
+    check_storage_application(application)
     check("admin can see the pending applicant",
           any(item["professional_id"] == uid for item in call("admin", "GET", "/professionals/admin/pending").json()["items"]))
     pending = call("admin", "GET", "/professionals/admin/applications?status=pending").json()["items"]
@@ -329,8 +336,58 @@ def run():
     check("RTDB forged professional status denied", denied(client_rtdb("/status", "PUT", "online", "outsider")))
     print(f"\n{passed} checks passed.")
 
+def check_storage_application(application):
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    output = BytesIO()
+    writer.write(output)
+    pdf = output.getvalue()
+    settings = StorageSettings("test-bucket", "ap-south-1", "xoto", 300, 5 * 1024**2, 10 * 1024**2)
+    with patch("services.s3_storage.storage_client") as mock_client:
+        s3 = mock_client.return_value
+        s3.generate_presigned_post.return_value = {"url": "https://example.invalid", "fields": {}}
+        s3.generate_presigned_url.return_value = "https://example.invalid/download"
+        s3.get_object.return_value = {
+            "ContentLength": len(pdf), "ContentType": "application/pdf",
+            "Body": StreamingBody(BytesIO(pdf), len(pdf)),
+        }
+        fastapi_app.dependency_overrides[get_storage] = lambda: S3Storage(settings)
+        try:
+            upload = call("applicant", "POST", "/storage/upload-url", {
+                "original_name": "registration.pdf", "content_type": "application/pdf",
+                "size_bytes": len(pdf), "purpose": "registration",
+            })
+            check("applicant can request temporary document upload permission", upload.status_code == 201)
+            file_id = upload.json()["file_id"]
+            file_ids.append(file_id)
+            path = "/storage/" + file_id
+            attached = {**application, "verification_file_ids": [file_id]}
+            check("an application cannot attach a pending upload",
+                  call("applicant", "POST", "/professionals/apply", attached).status_code == 422)
+            check("completion validates the document against mocked S3",
+                  call("applicant", "POST", path + "/complete").status_code == 200)
+            check("admin cannot download an unattached document",
+                  call("admin", "GET", path + "/download-url").status_code == 404)
+            check("customer can apply once and attach a verified document",
+                  call("applicant", "POST", "/professionals/apply", attached).status_code == 201
+                  and call("applicant", "POST", "/professionals/apply", attached).status_code == 409)
+            check("admin can access the submitted document",
+                  call("admin", "GET", path + "/download-url").status_code == 200)
+            check("applicant cannot remove a submitted document",
+                  call("applicant", "DELETE", path).status_code == 409)
+            firestore_url = f"http://127.0.0.1:8080/v1/projects/{PROJECT}/databases/(default)/documents/files/{file_id}"
+            check("Firestore client cannot read or change storage metadata",
+                  http_json(firestore_url, token=tokens["applicant"])[0] == 403
+                  and http_json(firestore_url, "PATCH", {"fields": {"status": {"stringValue": "deleted"}}},
+                                tokens["applicant"])[0] == 403)
+        finally:
+            fastapi_app.dependency_overrides.pop(get_storage, None)
+
+
 def cleanup():
     # Only delete fixtures belonging to this unique run.
+    for file_id in file_ids:
+        db.collection("files").document(file_id).delete()
     for uid in uids:
         user = db.collection("users").document(uid)
         for snap in user.collection("session_request_gates").stream():

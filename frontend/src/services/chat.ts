@@ -3,6 +3,7 @@ import { firebaseIdToken } from "./firebase.ts";
 
 export type ChatProfessional = {
   id: string;
+  photo_file_id?: string;
   display_name: string;
   companion_id: string | null;
   is_therapist: boolean;

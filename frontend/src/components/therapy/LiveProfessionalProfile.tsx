@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar, card, Loading, page, textLink } from "@/components/shared/ui";
+import { StoredPhoto } from "@/components/shared/FileUpload";
 import { POLICY } from "@/content/policy";
 import { LiveRequestPanel } from "@/components/therapy/LiveRequestPanel";
 import { CONCERNS } from "@/content/concerns";
@@ -37,7 +38,8 @@ export function LiveProfessionalProfile({ id }: { id: string }) {
       ) : !p ? <Loading /> : (
         <>
           <section data-room className="flex items-center gap-4 rounded-3xl bg-pop-sky p-4">
-            <Avatar id="" className="size-20 ring-4 ring-white" />
+            <StoredPhoto key={p.photoFileId} fileId={p.photoFileId} className="size-20 rounded-full object-cover ring-4 ring-white"
+              fallback={<Avatar id="" className="size-20 ring-4 ring-white" />} />
             <div>
               <h1 className="text-2xl font-semibold">{p.name}</h1>
               {p.qualification && <p className="text-sm">{p.qualification}</p>}

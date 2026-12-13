@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Next } from "@/components/apply/Next";
 import { ApplyGate } from "@/components/apply/ApplyGate";
+import { ApplicationFiles, useApplicationFiles } from "@/components/apply/ApplicationFiles";
 import { Frame } from "@/components/onboarding/Frame";
 import { AboutStep, CompanionFacts, NameStep, Preview, PromptsStep, TopicsStep, VibeStep } from "@/components/onboarding/ProfileSteps";
 import { Offline } from "@/components/shared/ui";
@@ -13,7 +14,7 @@ import { blink } from "@/lib/eyes";
 import { buildCompanionApplication, draftKey } from "@/services/application";
 import { ApiError, backend } from "@/services/backend";
 import { type Draft, missing, resolveStep, restore, type Step, stepsFor } from "@/services/onboarding";
-import { read, remove, write } from "@/services/storage";
+import { read, write } from "@/services/storage";
 
 type CompanionStep = keyof typeof COMPANION_COPY;
 const STEPS = stepsFor("companion", true).filter((s): s is CompanionStep => s in COMPANION_COPY);
@@ -23,6 +24,7 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
   const params = useSearchParams();
   const online = useOnline();
   const key = draftKey("companion", uid);
+  const files = useApplicationFiles(key);
   // The answers are for a companion whatever an older draft says.
   const [draft, setDraft] = useState<Draft>(() => ({ ...restore(read(key, {})), as: "companion", pro: false }));
   const [full, setFull] = useState(false);
@@ -56,14 +58,14 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
   }
 
   async function send() {
-    if (busy.current) return;
+    if (busy.current || files.busy) return;
     const bad = STEPS.find((s) => missing(s, draft));
     if (bad) { router.replace(url(bad)); return; }
     busy.current = true;
     setSending(true);
     setProblem("");
     try {
-      await backend.applyAsProfessional(buildCompanionApplication(draft));
+      await backend.applyAsProfessional({ ...buildCompanionApplication(draft), verification_file_ids: files.ids });
     } catch (e) {
       // Already applied (another tab or device): the status is the truth, so carry on to it. When applying again, a 409 means the
       // backend has not opened that yet, and nothing was sent.
@@ -74,12 +76,12 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
         return;
       }
     }
-    try { remove(key); } catch { /* the draft is only a convenience */ }
+    try { files.clear(); } catch { /* the draft is only a convenience */ }
     blink();
     router.replace("/account/apply");
   }
 
-  const why = step === "preview" && !online ? "You’re offline. Reconnect to send." : missing(step, draft);
+  const why = files.busy ? "Wait for the file operation to finish." : step === "preview" && !online ? "You’re offline. Reconnect to send." : missing(step, draft);
   const [title, guide] = COMPANION_COPY[step];
   const next = STEPS[index + 1];
   const props = { draft, update };
@@ -102,6 +104,7 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
       {step === "prompts" && <PromptsStep {...props} />}
       {step === "topics" && <TopicsStep {...props} />}
       {step === "preview" && <Preview {...props} edit={(s) => `${url(s)}&from=preview`} />}
+      {step === "preview" && !sending && <ApplicationFiles files={files} />}
       {problem && <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>}
     </Frame>
   );

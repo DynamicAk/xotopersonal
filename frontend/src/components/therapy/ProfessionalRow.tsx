@@ -9,6 +9,7 @@ export function ProfessionalRow({ p }: { p: Professional | DirectoryProfessional
     <PersonRow
       href={`/therapy/p/${encodeURIComponent(p.id)}`}
       id={demo ? p.id : ""}
+      photoFileId={demo ? undefined : p.photoFileId}
       name={p.name}
       kind={p.qualification}
       detail={[p.registration, p.languages.join(", ")].filter(Boolean).join(" · ")}

@@ -25,6 +25,7 @@ export async function getProfessional(id: string): Promise<Professional | undefi
 }
 
 export interface DirectoryProfessional extends Pick<Professional, "id" | "name" | "qualification" | "registration" | "languages" | "concerns" | "modes"> {
+  photoFileId?: string | null;
   bio: string;
   availableNow: false;
   prices: string[];
@@ -47,6 +48,7 @@ export function directoryProfessional(profile: DirectoryProfile): DirectoryProfe
   }
   return {
     id: profile.professional_id,
+    ...(profile.photo_file_id ? { photoFileId: profile.photo_file_id } : {}),
     name: profile.display_name?.trim() || profile.title?.trim() || "Professional",
     qualification: profile.qualifications?.filter(Boolean).join(", ") || profile.title || "",
     registration: profile.registration_number ?? "",

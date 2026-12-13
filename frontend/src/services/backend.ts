@@ -1,4 +1,5 @@
 import { firebaseIdToken } from "./firebase.ts";
+import type { DownloadPermission, StoragePurpose, StorageStatus, UploadPermission } from "./fileStorage.ts";
 
 // Authenticated client for the implemented FastAPI routes.
 export type BackendRole = "user" | "professional" | "admin";
@@ -56,6 +57,7 @@ export interface ApplyBody {
   qualifications: string[]; // up to 30 items
   experience_years?: number | null; // 0-80
   verification_document_paths: string[]; // up to 20, each `verifications/{uid}/{file_id}`
+  verification_file_ids?: string[];
   applicant_type?: "therapist" | "companion";
   display_name?: string;
   languages?: string[];
@@ -65,6 +67,7 @@ export interface ApplyBody {
 
 export interface DirectoryProfile {
   professional_id: string;
+  photo_file_id?: string | null;
   display_name: string | null;
   title: string | null;
   bio: string | null;
@@ -165,6 +168,15 @@ export function createBackend(deps: Deps) {
     hasToken: async () => (await deps.getToken()) !== null,
     initializeUser: () => call("/users/me", { method: "POST" }) as Promise<AuthMe>,
     getMe: () => call("/auth/me") as Promise<AuthMe>,
+    storageStatus: () => call("/storage/status", { cache: "no-store" }) as Promise<StorageStatus>,
+    requestStorageUpload: (body: { original_name: string; content_type: string; size_bytes: number; purpose: StoragePurpose }) =>
+      call("/storage/upload-url", { method: "POST", body: JSON.stringify(body) }) as Promise<UploadPermission>,
+    completeStorageUpload: (id: string) =>
+      call(`/storage/${encodeURIComponent(id)}/complete`, { method: "POST" }) as Promise<{ file_id: string; status: "uploaded" }>,
+    storageDownload: (id: string) =>
+      call(`/storage/${encodeURIComponent(id)}/download-url`, { cache: "no-store" }) as Promise<DownloadPermission>,
+    deleteStorageFile: (id: string) =>
+      call(`/storage/${encodeURIComponent(id)}`, { method: "DELETE" }),
     listDirectoryProfiles: (cursor?: string) => {
       const query = new URLSearchParams({ therapists_only: "true", limit: "100" });
       if (cursor) query.set("cursor", cursor);

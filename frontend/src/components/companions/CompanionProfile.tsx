@@ -8,6 +8,7 @@ import { TOPICS } from "@/content/onboarding";
 import { useClient } from "@/hooks/useClient";
 import { useOnline } from "@/hooks/useOnline";
 import { backend, statusLine } from "@/services/backend";
+import { ProfilePhotoUpload } from "@/components/shared/FileUpload";
 import { companionProblem, demoAccountDraft, demoApplicantDraft, draftFromServer, saveDemoAccount, saveDemoApplicant } from "@/services/companionProfile";
 import { MOODS } from "@/services/companions";
 import type { Draft } from "@/services/onboarding";
@@ -126,6 +127,7 @@ function Editor({ draft: first, live, locked, save }: Loaded) {
 
       <div className="space-y-8 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-10 lg:space-y-0">
         <form className="min-w-0 space-y-8" onSubmit={submit}>
+          {live && !locked && <ProfilePhotoUpload purpose="companion_profile" />}
           <fieldset disabled={!!locked} className="min-w-0 space-y-8">
             {live ? (
               <>

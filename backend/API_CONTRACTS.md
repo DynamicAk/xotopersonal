@@ -70,3 +70,35 @@ Test auth and account restriction; no privilege escalation; Firestore/RTDB/Stora
 - POST /rtc/sessions/{id}/token issues participant-scoped Agora audio or video credentials after an accepted call request. Video tokens allow audio and video publishing; the first token request marks the session active. Either participant can end an active call. Configure Agora credentials server-side. No payment is collected; this is not a production billing integration.
 - The legacy in-memory /conversation demo routes remain disabled by default. Enable them only with XOTO_ENABLE_DEMO_CHAT=1 on a loopback-only development server using synthetic accounts.
 - Local personal backend passed 4 unit tests and 34 emulator checks; combined organization application requires independent rerun.
+
+## Authenticated S3 file storage
+
+All storage endpoints require an active account and a Firebase ID token. They return
+503 when storage is disabled or AWS configuration cannot be used. The browser
+receives short-lived S3 permissions. Firestore and S3 keys are managed by FastAPI.
+
+| Method and path | Request and result |
+| --- | --- |
+| GET /storage/status | Returns enabled, max_image_bytes, max_document_bytes, and the caller's current photo_file_id (nullable). |
+| POST /storage/upload-url | Takes original_name, content_type, size_bytes, and purpose. Returns 201 with file_id, url, fields, and expires_in. POST the fields and then the file as multipart form data directly to the returned URL. |
+| POST /storage/{file_id}/complete | Validates the staged object and returns file_id and status=uploaded. For photos, success also updates the profile reference. Calling again after completion returns the same result. |
+| GET /storage/{file_id}/download-url | Returns url, expires_in, and original_name for validated, authorized files. Request a new URL after expiry. |
+| DELETE /storage/{file_id} | Returns 204 for an owner-authorized deletion. Deleting a current photo clears its reference. Attached application documents are retained. Repeat after a transient storage failure. |
+
+Purposes are client_profile, therapist_profile, companion_profile, verification,
+certificate, and registration. The default limits are 5 MiB for photos and 10 MiB
+for documents. Photos accept JPEG, PNG, and WebP. Documents accept PDF, JPEG, and PNG.
+The backend also checks actual object length, MIME, and decodability. A 422 for
+invalid content requires a new upload. Missing staged objects and invalid state
+transitions return 409. Files outside the caller's access return 404.
+
+The owner may download a validated file. Signed-in accounts may download the
+current photo of an active, approved and verified directory professional.
+Client photos are owner-only. Admins may download verified files referenced
+from an application. Verification documents are served as attachments.
+
+POST /professionals/apply accepts optional verification_file_ids. FastAPI
+checks each reference for ownership, document purpose, and uploaded state in
+the same Firestore transaction that creates the application. The admin
+application endpoints return the reference IDs. Legacy
+verification_document_paths remain supported for existing records.

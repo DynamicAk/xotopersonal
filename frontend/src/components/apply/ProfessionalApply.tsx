@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Next } from "@/components/apply/Next";
 import { ApplyGate } from "@/components/apply/ApplyGate";
+import { ApplicationFiles, useApplicationFiles } from "@/components/apply/ApplicationFiles";
 import { Frame } from "@/components/onboarding/Frame";
 import { Chip, toggle } from "@/components/onboarding/ui";
 import { ghost, Offline, textLink } from "@/components/shared/ui";
@@ -15,7 +16,7 @@ import { useOnline } from "@/hooks/useOnline";
 import { blink } from "@/lib/eyes";
 import { AREAS_MAX, BIO_MAX, BIO_MIN, buildProfessionalApplication, chars, draftKey, firstProblem, NAME_MAX, PRO_STEPS, type ProDraft, type ProStep, proStepProblem, QUALIFICATION_MAX, QUALIFICATIONS_MAX, REGISTRATION_MAX, resolveProStep, restorePro, TITLE_MAX } from "@/services/application";
 import { ApiError, backend } from "@/services/backend";
-import { read, remove, write } from "@/services/storage";
+import { read, write } from "@/services/storage";
 
 const field = "w-full rounded-xl border border-input bg-background px-4 py-3 text-base font-semibold placeholder:font-medium placeholder:text-muted-foreground";
 const hint = "block text-sm text-muted-foreground";
@@ -121,13 +122,13 @@ function About({ draft, update }: StepProps) {
   );
 }
 
-function Documents() {
+function Documents({ files }: { files: ReturnType<typeof useApplicationFiles> }) {
   return (
     <div className="space-y-4">
       <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
         {DOCUMENTS.map((d) => <li key={d} className="flex min-h-14 items-center gap-3 px-4 py-3 font-bold"><FileText aria-hidden className="size-5 shrink-0" />{d}</li>)}
       </ul>
-      <p className="rounded-2xl bg-muted p-4 text-sm">You don’t need to send anything now. Nothing is uploaded on this screen.</p>
+      <ApplicationFiles files={files} showOptionalNote />
     </div>
   );
 }
@@ -169,6 +170,7 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
   const params = useSearchParams();
   const online = useOnline();
   const key = draftKey("pro", uid);
+  const files = useApplicationFiles(key);
   const [draft, setDraft] = useState<ProDraft>(() => restorePro(read(key, null)));
   const [full, setFull] = useState(false);
   const [problem, setProblem] = useState("");
@@ -199,14 +201,14 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
   }
 
   async function send() {
-    if (busy.current) return;
+    if (busy.current || files.busy) return;
     const bad = firstProblem(draft);
     if (bad) { router.replace(url(bad.step)); return; }
     busy.current = true;
     setSending(true);
     setProblem("");
     try {
-      await backend.applyAsProfessional(buildProfessionalApplication(draft));
+      await backend.applyAsProfessional({ ...buildProfessionalApplication(draft), verification_file_ids: files.ids });
     } catch (e) {
       // Already applied (another tab or device): the status is the truth, so carry on to it. When applying again, a 409 means the
       // backend has not opened that yet, and nothing was sent.
@@ -217,12 +219,12 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
         return;
       }
     }
-    try { remove(key); } catch { /* the draft is only a convenience */ }
+    try { files.clear(); } catch { /* the draft is only a convenience */ }
     blink();
     router.replace("/account/apply");
   }
 
-  const why = step === "send" && !online ? "You’re offline. Reconnect to send." : proStepProblem(step, draft);
+  const why = files.busy ? "Wait for the file operation to finish." : step === "send" && !online ? "You’re offline. Reconnect to send." : proStepProblem(step, draft);
   const [title, guide] = PRO_COPY[step];
   const next = PRO_STEPS[index + 1];
   const props = { draft, update };
@@ -242,7 +244,7 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
       {step === "credentials" && <Credentials {...props} />}
       {step === "areas" && <Areas {...props} />}
       {step === "about" && <About {...props} />}
-      {step === "documents" && <Documents />}
+      {step === "documents" && <Documents files={files} />}
       {step === "send" && <Send {...props} edit={(s) => url(s)} />}
       {problem && <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>}
     </Frame>

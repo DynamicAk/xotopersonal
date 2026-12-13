@@ -8,6 +8,7 @@ import { PricingCard } from "@/components/therapy/PricingCard";
 import { useClient } from "@/hooks/useClient";
 import { useOnline } from "@/hooks/useOnline";
 import { backend, type ProfessionalProfile, statusLine } from "@/services/backend";
+import { ProfilePhotoUpload } from "@/components/shared/FileUpload";
 import { DEMO_PRO, loadDemoProfile, type ProfileEdit, profileProblem, saveDemoProfile } from "@/services/pro";
 
 const field = "w-full rounded-xl border border-input bg-background px-4 py-3 text-base font-semibold";
@@ -114,6 +115,7 @@ function Editor({ profile, live }: Loaded) {
       <div className="space-y-8 lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start lg:gap-10 lg:space-y-0">
         <div className="min-w-0 space-y-8">
         <form className="space-y-5" onSubmit={save}>
+          {live && editable && <ProfilePhotoUpload purpose="therapist_profile" />}
           <h2 className="text-lg font-semibold">What clients read</h2>
           <div className="space-y-2">
             <label htmlFor={`${id}-title`} className="block text-sm font-bold">Title</label>

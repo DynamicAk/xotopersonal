@@ -11,6 +11,7 @@ from routes.session_rtc import router as session_rtc_router
 from routes.sessions import router as sessions_router
 from routes.professionals import router as professionals_router
 from routes.presence import router as presence_router
+from routes.storage import router as storage_router
 from routes.conversation_routes import conversation_router
 from sockets.conversation_events import register_conversation_events
 from sockets.user_events import register_user_events
@@ -68,6 +69,7 @@ fastapi_app.include_router(session_rtc_router)
 fastapi_app.include_router(professionals_router)
 fastapi_app.include_router(presence_router)
 fastapi_app.include_router(chat_router)
+fastapi_app.include_router(storage_router)
 
 sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins=allowed_origins)
 configure(sio)

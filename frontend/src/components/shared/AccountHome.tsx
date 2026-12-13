@@ -14,6 +14,7 @@ import { POLICY } from "@/content/policy";
 import { useClient } from "@/hooks/useClient";
 import { clearDevice, initialOf, nameProblem, roleLabel, saveName, unblock } from "@/services/account";
 import { backend, type Door } from "@/services/backend";
+import { ProfilePhotoUpload } from "@/components/shared/FileUpload";
 import { balance, blockedIds, getCompanion, topUp } from "@/services/companions";
 import { saveAvailable } from "@/services/desk";
 import { whereTo } from "@/services/door";
@@ -281,6 +282,7 @@ export function AccountHome() {
           )}
           {door === "member" && (
             <>
+              <ProfilePhotoUpload purpose="client_profile" />
               <Activity />
               <ApplyEntry />
               <LookingFor />

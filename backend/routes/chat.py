@@ -112,6 +112,7 @@ def list_chat_professionals(
             items.append(
                 {
                     "id": document.id,
+                    **({"photo_file_id": public["photo_file_id"]} if public["photo_file_id"] else {}),
                     "display_name": (
                         public.get("display_name")
                         or profile.get("title")
@@ -159,6 +160,7 @@ def get_chat_professional(professional_id: str, user=Depends(current_user)):
     public = public_profile(profile, account, professional_id)
     return {
         "id": professional_id,
+        **({"photo_file_id": public["photo_file_id"]} if public["photo_file_id"] else {}),
         "display_name": (
             public.get("display_name")
             or profile.get("title")

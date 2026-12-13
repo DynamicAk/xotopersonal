@@ -6,6 +6,7 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 from firebase import db
 from routes.auth import current_user, require_roles
+from services.s3_storage import DOCUMENT_PURPOSES
 
 router = APIRouter(prefix="/professionals", tags=["Professional Profiles"])
 profiles = db.collection("professional_profiles")
@@ -30,6 +31,7 @@ class Application(BaseModel):
     qualifications: List[str] = Field(max_length=30)
     experience_years: Optional[int] = Field(default=None, ge=0, le=80)
     verification_document_paths: List[str] = Field(default_factory=list, max_length=20)
+    verification_file_ids: List[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(default_factory=list, max_length=20)
     applicant_type: Optional[ApplicantType] = None
     display_name: Optional[str] = Field(default=None, max_length=60)
     languages: List[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=30)
@@ -71,7 +73,7 @@ def approved(p):
     return p.get("approval_status") == "approved" and p.get("verification_status") == "verified"
 
 def public_profile(p, account, uid):
-    fields = ("professional_id", "title", "specialization", "bio", "photo_path",
+    fields = ("professional_id", "title", "specialization", "bio", "photo_path", "photo_file_id",
               "qualifications", "experience_years", "availability_status",
               "rating_average", "rating_count", "is_therapist", "audio_call_enabled", "video_call_enabled")
     result = {k: p.get(k) for k in fields}
@@ -124,8 +126,25 @@ def apply(body: Application, user=Depends(require_roles("user"))):
                 is_therapist=False,
                 created_at=firestore.SERVER_TIMESTAMP, updated_at=firestore.SERVER_TIMESTAMP)
     from google.api_core.exceptions import AlreadyExists
+    ids = body.verification_file_ids
+    if len(set(ids)) != len(ids) or len(ids) + len(body.verification_document_paths) > 20:
+        raise HTTPException(422, "Submit up to 20 distinct verification documents")
+
+    @firestore.transactional
+    def attach_and_create(transaction):
+        files = db.collection("files")
+        for file_id in ids:
+            file = files.document(file_id).get(transaction=transaction).to_dict() or {}
+            if (file.get("owner_uid") != uid or file.get("status") != "uploaded"
+                    or file.get("purpose") not in DOCUMENT_PURPOSES):
+                raise HTTPException(422, "Invalid verification file")
+        transaction.create(profiles.document(uid), data)
+
     try:
-        profiles.document(uid).create(data)
+        if ids:
+            attach_and_create(db.transaction())
+        else:
+            profiles.document(uid).create(data)
     except AlreadyExists:
         raise HTTPException(409, "Application already exists")
     return {"professional_id": uid, "approval_status": "pending"}
@@ -219,7 +238,7 @@ def list_applications(status: Optional[ApprovalStatus] = None,
         if account.exists
     } if docs else {}
     fields = ("applicant_type", "title", "qualifications", "specialization", "bio", "experience_years",
-              "languages", "registration_number", "verification_document_paths", "additional_data",
+              "languages", "registration_number", "verification_document_paths", "verification_file_ids", "additional_data",
               "approval_status", "review_reason", "created_at")
     items = []
     for doc in docs:

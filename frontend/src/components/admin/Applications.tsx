@@ -1,5 +1,7 @@
 "use client";
 
+import { FileDownload, useStorageStatus } from "@/components/shared/FileUpload";
+
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
@@ -218,6 +220,8 @@ function Detail({ app, actions, online }: { app: AdminApplication; actions: Acti
   const date = appliedOn(app.created_at);
   const qualifications = app.qualifications?.filter(Boolean) ?? [];
   const docs = app.verification_document_paths?.length ?? 0;
+  const files = app.verification_file_ids ?? [];
+  const storage = useStorageStatus();
   const kind = kindOf(app);
   const companion = companionDetails(app);
   const knowsWho = !!app.display_name?.trim() || !!app.applicant_type;
@@ -237,7 +241,10 @@ function Detail({ app, actions, online }: { app: AdminApplication; actions: Acti
         {app.registration_number && <Row k="Registration">{app.registration_number}</Row>}
         {!!app.languages?.length && <Row k="Languages">{app.languages.join(", ")}</Row>}
         {!!app.specialization?.length && <Row k="Areas">{app.specialization.map(areaLabel).join(", ")}</Row>}
-        <Row k="Documents">{docs ? `${docs} attached` : "None attached"}</Row>
+        <Row k="Documents">
+          {docs + files.length ? `${docs + files.length} attached` : "None attached"}
+          {storage && files.map((id, index) => <FileDownload key={id} fileId={id} label={`Download document ${index + 1}`} />)}
+        </Row>
         <Row k="Account ID"><span className="tabular-nums">{app.professional_id}</span></Row>
       </dl>
       {!!qualifications.length && (
