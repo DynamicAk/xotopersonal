@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+  <!-- Placeholder background, ours. Replace with the final image. -->
+  <rect width="1440" height="900" fill="#f1e9df"/>
+  <circle cx="620" cy="330" r="190" fill="#f6d9b8"/>
+  <path d="M0 560C220 470 430 480 640 570s430 120 800-40V900H0Z" fill="#bfd9d2"/>
+  <path d="M0 690c300-110 520 40 780 30s450-150 660-90V900H0Z" fill="#7fb2a8"/>
+  <path d="M0 800c260-60 520 60 830 20s420-90 610-40V900H0Z" fill="#3f8a7f"/>
+  <path d="M-20 520c150 20 190-110 330-90s90 170 230 150 130-210 290-190 200 150 350 110 180-140 280-130" fill="none" stroke="#fffaf3" stroke-width="5" stroke-linecap="round"/>
+</svg>

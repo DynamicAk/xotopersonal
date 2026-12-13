@@ -1,0 +1,27 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "presence": {
+      "$uid": {
+        "connections": {
+          ".read": "auth != null && auth.uid === $uid && auth.token.role === 'professional'",
+          "$connectionId": {
+            ".write": "auth != null && auth.uid === $uid && (!newData.exists() || auth.token.role === 'professional')",
+            ".validate": "newData.hasChildren(['connected_at'])",
+            "connected_at": {
+              ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 10000"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "last_seen": {
+          ".write": "auth != null && auth.uid === $uid && auth.token.role === 'professional' && newData.exists()",
+          ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 10000"
+        }
+      }
+    }
+  }
+}

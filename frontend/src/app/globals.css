@@ -1,0 +1,212 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Keep the SDK's emulator warning visible without blocking mobile controls. */
+.firebase-emulator-warning {
+  pointer-events: none;
+}
+
+@theme inline {
+  /* The four mood brights, full strength. Text on them is ink. The -deep ones are for text on white (4.5:1 or better). */
+  --color-pop-sky: #5aa9ff;
+  --color-pop-tangerine: #ff8a3d;
+  --color-pop-mint: #35d6a4;
+  --color-pop-sun: #ffd23f;
+  --color-pop-ink: #15202b;
+  --color-pop-sky-deep: #0b57b7;
+  --color-pop-tangerine-deep: #a84300;
+  --color-pop-mint-deep: #00694a;
+  --color-pop-sun-deep: #6e5200;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: "Geist", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", "Geist Mono Fallback", ui-monospace, monospace;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+/* Page-to-page motion. These pseudo-elements hang off the document root, so values are literal. */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-old(.page) { animation: 120ms ease-out both vt-out; }
+::view-transition-new(.page) { animation: 260ms cubic-bezier(0.23, 1, 0.32, 1) both vt-rise; }
+
+::view-transition-old(.nav-forward) { --shift: -28px; animation: 140ms ease-out both vt-leave; }
+::view-transition-new(.nav-forward) { --shift: 28px; animation: 300ms cubic-bezier(0.23, 1, 0.32, 1) both vt-enter; }
+::view-transition-old(.nav-back) { --shift: 28px; animation: 140ms ease-out both vt-leave; }
+::view-transition-new(.nav-back) { --shift: -28px; animation: 300ms cubic-bezier(0.23, 1, 0.32, 1) both vt-enter; }
+
+/* One face carries from a list to a profile and on into booking. */
+::view-transition-group(.morph) { animation-duration: 350ms; animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1); z-index: 5; }
+
+/* Only named parts move. Without this the whole screen cross-fades, even on a tab switch, and swallows taps. */
+::view-transition-old(root) { display: none; }
+::view-transition-new(root) { animation: none; }
+
+/* The header and tab bar hold still while the page moves under them. */
+::view-transition-group(site-header), ::view-transition-group(tab-bar) { animation: none; z-index: 10; }
+::view-transition-old(site-header), ::view-transition-old(tab-bar) { display: none; }
+::view-transition-new(site-header), ::view-transition-new(tab-bar) { animation: none; }
+::view-transition-old(tab-bar):only-child { display: block; animation: 140ms ease-out both vt-out; }
+::view-transition-new(tab-bar):only-child { animation: 200ms ease-out both vt-in; }
+
+@keyframes vt-out { to { opacity: 0; } }
+@keyframes vt-in { from { opacity: 0; } }
+@keyframes vt-rise { from { opacity: 0; translate: 0 10px; } }
+@keyframes vt-leave { to { opacity: 0; translate: var(--shift) 0; } }
+@keyframes vt-enter { from { opacity: 0; translate: var(--shift) 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+  }
+}
+
+/* Room for the scrollbar is always kept, so short and tall steps don't shift sideways. */
+html { scrollbar-gutter: stable; }
+
+/* In-page links (the navbar) glide to their section. */
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+/* The wordmark: two discs for the o's, with eyes. They hop when the pointer arrives. */
+.wordmark .disc { display: inline-block; position: relative; transition: translate 380ms cubic-bezier(0.22, 1, 0.36, 1); }
+.wordmark .disc + .disc, .wordmark span + .disc ~ .disc { transition-delay: 60ms; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .wordmark:hover .disc { translate: 0 -0.14em; }
+}
+
+/* The eyes are never centred: the pupils sit on the rim, at rest looking down and right. */
+@property --look { syntax: "<angle>"; inherits: true; initial-value: 45deg; }
+.wordmark .pupil { translate: calc(cos(45deg) * 0.11em) calc(sin(45deg) * 0.11em); }
+
+/* The glance (lib/eyes.ts sets --look). Touch screens and reduced motion keep the resting look. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .wordmark { transition: --look 200ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .wordmark .pupil { translate: calc(cos(var(--look)) * 0.11em) calc(sin(var(--look)) * 0.11em); }
+}
+
+/* No eyes on urgent help or while reporting someone: being watched is the wrong feeling there. */
+body:has([data-still]) .wordmark .pupil { display: none; }

@@ -1,0 +1,39 @@
+/* Companions have ONE colour scheme (7 Dec, the user's call): a sunburst yellow room, tangerine portrait grounds, ink and white. Moods are filters, not colours.
+   The colour science stays with therapy. The tokens are kept per mood so older code keeps working.
+   --mood-bg is the room, --mood-soft a pale tint for chips on white, --mood-ink the text colour on white (4.5:1 or better).
+   Text sitting directly on a room is always ink: see [data-room]. */
+[data-mood] {
+  --mood-bg: #ffd23f;
+  --mood-soft: #fff0b3;
+  --mood-ink: #6e5200;
+}
+
+/* A room: text that sits straight on the bright colour is ink, never grey (grey fails on these fills). */
+[data-room] { --muted-foreground: #15202b; color: #15202b; }
+[data-desk] { --muted: #fff; }
+
+/* The room's colour and two slow, soft discs of light that drift. Colour is the layer that changes between moods. */
+.room-colour, .room-flat { background: var(--color-pop-sun); }
+.room-colour { position: absolute; inset: 0; }
+.room-colour::before, .room-colour::after { content: ""; position: absolute; border-radius: 9999px; background: #fff; opacity: 0.28; will-change: transform; }
+.room-colour::before { width: 46vmax; height: 46vmax; left: -14vmax; top: -18vmax; }
+.room-colour::after { width: 34vmax; height: 34vmax; right: -12vmax; bottom: -14vmax; opacity: 0.2; }
+/* The drift costs frames while a finger drags a card, so it runs only where there is a mouse. */
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .room-colour::before { animation: room-drift 18s ease-in-out infinite alternate; }
+  .room-colour::after { animation: room-drift 24s ease-in-out infinite alternate-reverse; }
+}
+@keyframes room-drift { to { transform: translate3d(6%, 8%, 0) scale(1.08); } }
+
+/* Say hi sheet (Base UI Drawer): iOS sheet curve; no transition while the finger is down. */
+.hi-backdrop { position: fixed; inset: 0; background: rgb(20 24 24 / 0.32); opacity: calc(1 - var(--drawer-swipe-progress, 0)); transition: opacity 0.5s cubic-bezier(0.32, 0.72, 0, 1); }
+.hi-backdrop[data-starting-style], .hi-backdrop[data-ending-style] { opacity: 0; }
+.hi-popup { transform: translateY(var(--drawer-swipe-movement-y, 0px)); transition: transform 0.5s cubic-bezier(0.32, 0.72, 0, 1); }
+.hi-popup[data-starting-style], .hi-popup[data-ending-style] { transform: translateY(100%); }
+.hi-popup[data-swiping] { transition: none; }
+/* Reduced motion: the sheet fades in place instead of sliding. */
+@media (prefers-reduced-motion: reduce) {
+  .hi-popup { transition: opacity 0.2s ease; }
+  .hi-popup[data-starting-style], .hi-popup[data-ending-style] { transform: none; opacity: 0; }
+  .hi-backdrop { transition-duration: 0.2s; }
+}

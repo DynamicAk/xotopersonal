@@ -1,0 +1,72 @@
+# Xoto Backend — API Contracts
+
+Version 2.0 (V7 design) — 2026-12-06. Developer-approved design; team/client reconciliation pending. Development/test only. This replaces the proposed v1.0 interface baseline; prior version remains in Git history. The proposed interface table is historical design; see the implemented Day 3 contract below for the current backend subset.
+
+## Shared conventions
+- Firebase ID token in Authorization: Bearer <token>; server validates identity, custom claims, current account status, resource ownership and business state. Roles: user, professional, admin. No client-provided UID, price, approval, payment state or timestamps are authoritative.
+- JSON, UTC timestamps, INR integer paise, durations in seconds, commission in basis points. IDs follow schema.json V7. Fields named amount, budget_min, budget_max and pricing rates are integer paise.
+- Errors: 400 invalid input, 401 missing/invalid token, 403 forbidden, 404 absent resource, 409 conflict, 422 validation, 429 rate limit, 503 dependency unavailable. List responses: items and next_cursor. Idempotency-Key for payment creation; client_message_id for message retries.
+- Firebase Auth handles credentials; no passwords or payment card information in Xoto payloads or documents.
+
+## Proposed interfaces (not implemented)
+
+| Method and path | Access | Request / expected behavior |
+|---|---|---|
+| POST /auth/verify | Valid token | Verify token; return UID and trusted role |
+| GET /users/me | Active authenticated user | Own profile |
+| PATCH /users/me | Active authenticated user | Permitted profile fields; phone/email through verified Auth |
+| POST /app-sessions | Active authenticated user | Start login/device session; return app_session_id |
+| PATCH /app-sessions/{id} | Owner | Update last_seen or end own app session |
+| POST /consents | Active user | consent_type, policy_version; server checks approved version |
+| POST /consents/{id}/revoke | Consent owner | Revoke; record timestamp |
+| POST /conversations | Active user | professional_id; return deterministic conversation_id |
+| GET /conversations | Participant | Paginated authorized conversations |
+| GET /conversations/{id}/messages | Participant | Paginated permitted history, subject to retention/entitlement |
+| POST /conversations/{id}/messages | Participant | client_message_id, message_type, text or protected attachment metadata; transactional quota/dedup |
+| PATCH /conversations/{id}/messages/{mid} | Sender | Edit text within approved window |
+| POST /conversations/{id}/messages/{mid}/receipt | Recipient | delivered/read; monotonic transition |
+| POST /conversations/{id}/messages/{mid}/delete | Participant | self/everyone; ownership and window checks |
+| POST /sessions/{id}/communication-token | Eligible participant | Verified funding and access; short-lived provider token |
+| POST /sessions/{id}/reconnect | Eligible participant | Within 60-second grace; provider-confirmed reconnect resumes billing |
+| POST /sessions/{id}/payments | Client | Initial/extension funding; idempotency key; server computes amount |
+| GET /sessions/{id}/payments | Client | Own payment list |
+| GET /payments/{id} | Payer | Own payment record |
+| POST /payments/{id}/verify | Payer | Provider proof; server verifies actual provider state |
+| POST /webhooks/{provider} | Verified provider signature | Deduplicate event ID, validate amount/currency/order, durable atomic processing |
+| POST /sessions/{id}/review | Eligible reviewer | rating 1–5, optional review_text; unique session/reviewer |
+| POST /complaints | Active participant | category, description, against_user_id, optional owned session |
+| GET /complaints | Reporter | Own complaints |
+| GET /admin/professionals | Authorized admin | Restricted verification review |
+| POST /admin/professionals/{uid}/review | Authorized admin | Verification and approval outcomes; evidence required |
+| PATCH /admin/users/{uid}/status | Authorized admin | Account status; enforce existing sessions too |
+| PATCH /admin/complaints/{id} | Authorized admin | Status, resolution, assignment |
+
+## Integration contracts and state rules
+- Canonical Firestore: users, professional_profiles, consent_records, app_sessions, conversations, service_sessions, payments, payment_events, ratings_reviews, complaints, admin_actions. Messages at conversations/{conversation_id}/messages. The /sessions API uses service_session_id as ID. Old /professionals API maps to professional_profiles. No automatic migration or deletion of earlier data.
+- Presence in RTDB presence/{uid}/connections/{connection_id} and last_seen; client uses onDisconnect. Busy state is server-authoritative from Firestore reservation, not just online status. Keep RTDB and Firestore access restricted independently.
+- Conversation uniqueness per pair, 50 free user messages per conversation; paid chat access after quota requires verified entitlement (definition pending). Sender retry is idempotent; professional replies excluded; deletion does not restore quota. Text 5,000 characters; image 5 MB; audio/PDF 10 MB; no video attachments initially. Edit/delete-for-everyone 15 minutes; delete-for-self anytime; protected Storage paths. No unrestricted admin access.
+- Session lifecycle requested -> accepted -> active <-> paused -> completed; terminal rejected/cancelled/expired/failed as applicable. Instant requests expire after 120 seconds. The proposed reconnect window is 60 seconds. Release only matching reservations. Provider evidence controls actual connected time.
+- Price snapshot locked at acceptance; separate audio/video per-minute or fixed rates, accepted bids. Billing uses integer paise and connected seconds. Stop access before secured funds are exhausted. Advance funding, unused amount refund and failed/unanswered call full refund are design proposals pending client approval. Verify provider authorization/capture, signature, order, amount and currency; atomically deduplicate and credit once. Refunds/settlements require approved provider flows. No live payments.
+- Profile verification data remains private; public listing projects allowlisted fields only. Store file paths, not public permanent URLs. Server validates access and uses restricted rules; Admin SDK bypasses rules. Existing rules remain deny-by-default until tested.
+- Firebase Storage paths: professionals/{uid}/photo/{file_id}, verifications/{uid}/{file_id}, conversations/{conversation_id}/attachments/{message_id}/{file_id}. Storage remains pending Blaze activation. Separate dev and prod projects.
+
+## Required team decisions before implementation of affected policies
+Earlier client v1.0 requested admin-set pricing, no refunds except exceptions and no customer-facing history after a session. V7 choices differ; resolve with client/team before those policies are implemented or any live use. Also confirm commission, taxes, rounding, provider authorization/capture, settlements, paid chat entitlement and duration, audio/video call_time semantics, retention, deletion, clinical scope, adult eligibility, credential review, consent and crisis handling. Agree provider evidence, recovery and reservation expiry handling; keep clinical/support goal data restricted. Use dummy data and test-mode payments only.
+
+## Acceptance checks
+Test auth and account restriction; no privilege escalation; Firestore/RTDB/Storage participant isolation; atomic reservation; duplicate/retried messages and quota; payment dedup and wrong amount; disconnect/reconnect and exhaustion; refund failure and complaint permissions. Only mark endpoints operational after tests. Do not launch real consultations or payments until team and compliance approvals.
+
+## Implemented Day 3 contract (merged backend)
+- Protected routes require a Firebase bearer ID token from Google or email/password sign-in and a verified email. POST /users/me accepts no profile fields, provisions an ordinary user once per UID, and returns uid, role, and account_status. GET /auth/me returns the same trusted identity for an active account whose token claim agrees with Firestore.
+- POST /professionals/apply accepts an active user application. GET /professionals/me returns the caller's profile and PATCH /professionals/me updates permitted public fields and availability for approved professionals. GET /professionals returns a paginated approved and verified projection for signed-in accounts.
+- Approved, verified professionals can save their own INR per-minute or fixed-price rates through PATCH /professionals/me. At least one call mode needs to be enabled with a positive integer paise rate for the selected pricing model. Rate and mode changes are validated together.
+- The therapy directory uses GET /professionals?therapists_only=true and GET /professionals/directory/{uid}. Both require a signed-in active account and include only approved, verified therapists with active professional accounts. Keep following next_cursor even if a filtered page is empty. The projection exposes a display name, qualifications, specialization, bio, optional languages and registration, and INR rates for enabled modes. Rates are integer paise with a per-minute or fixed-price model. A profile display_name takes precedence over the approved therapist's account display_name. Unlisted details remain optional. The directory has no live presence or advance booking contract.
+- GET /professionals/admin/pending, PATCH /professionals/admin/{uid}/review, and POST /professionals/admin/{uid}/sync-role require an admin. Approval updates the Firestore role and Firebase custom claim. If claim synchronization fails, the admin can retry the sync route. Clients refresh their ID token when the API returns a role claim mismatch.
+- GET /professionals/admin/applications lists up to 100 records with optional status filtering. Unfiltered requests also return total, pending, approved, and rejected counts across Firestore. GET /users lists up to 100 provisioned accounts with UID, display name, email, role, status, and creation time. Both routes require an admin.
+- New applications retain the submitted applicant type, display name, languages, registration number, and companion details. PATCH /professionals/admin/{uid}/applicant-type requires admin access, a pending application, and explicit applicant consent. Approval uses the recorded type to set therapist classification. Registered professionals need a registration number and qualifications before approval. Older applications retain their existing classification.
+- POST /sessions accepts only professional_id and session_type (audio/video; chat only in isolated simulation). Instant voice and video requests require an online, available professional with a rate for that mode. GET /sessions and GET /sessions/{id} are participant-scoped and include display-name snapshots when available. GET /sessions?requested_only=true lists pending requests for the signed-in participant. POST /sessions/{id}/accept, /reject, /cancel, /start, /end implement lifecycle checks. Start remains blocked outside isolated simulation pending verified funding/provider access.
+- Acceptance atomically reserves the professional and snapshots call pricing (model, mode, amount_paise, currency). Chat simulation has null price snapshot. New requests expire in 120 seconds; per customer/professional/mode cooldown is 120 seconds even after early cancellation/rejection. Accepted lease 5 minutes; simulated active lease 15 minutes; lazy recovery. Presence is server-authoritative from reservation plus RTDB connections. Agora audio and video transport are supported for accepted call sessions; billing, paid chat access, and payment are not implemented.
+- The /chat REST routes and Socket.IO events serve authenticated accounts and Firestore-backed chat requests/messages. GET /chat/professionals and GET /chat/professionals/{uid} expose only active, approved professionals. POST /chat/conversations creates or reuses a participant-scoped request; GET /chat/requests and POST /chat/conversations/{id}/respond are restricted to the assigned professional. Socket.IO requires a verified Firebase ID token; users can join only their own conversations, and senders are derived from that token. Messages are limited to 5,000 characters. Paid chat access, retention, moderation, and payment remain unimplemented.
+- POST /rtc/sessions/{id}/token issues participant-scoped Agora audio or video credentials after an accepted call request. Video tokens allow audio and video publishing; the first token request marks the session active. Either participant can end an active call. Configure Agora credentials server-side. No payment is collected; this is not a production billing integration.
+- The legacy in-memory /conversation demo routes remain disabled by default. Enable them only with XOTO_ENABLE_DEMO_CHAT=1 on a loopback-only development server using synthetic accounts.
+- Local personal backend passed 4 unit tests and 34 emulator checks; combined organization application requires independent rerun.
