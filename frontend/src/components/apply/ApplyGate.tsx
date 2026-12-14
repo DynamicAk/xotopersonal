@@ -16,7 +16,7 @@ function Gate({ children }: { children: (uid: string, reapply: boolean) => React
   // Someone who already has an application never sees a form: they are sent to its status. A rejected one may apply again.
   useEffect(() => { if (has) router.replace("/account/apply"); }, [has, router]);
   if (view.kind === "failed") return <div className={page}><p role="alert" className="font-bold text-destructive">{view.message}</p><button type="button" className={textLink} onClick={retry}>Try again</button></div>;
-  if (view.kind === "demo") return <div className={page}><p className="rounded-2xl bg-muted p-4 text-sm">Applications need a signed-in Xoto account. This build is in demo mode, so nothing can be sent.</p></div>;
+  if (view.kind === "demo") return <div className={page}><p className="rounded-2xl bg-muted p-4 text-sm">Applications need a signed-in Xoto account. This is a proof of concept and an initial MVP, so nothing can be sent.</p></div>;
   if ((view.kind !== "none" && !rejected) || !uid) return <Loading label="Checking your account" />;
   return children(uid, rejected);
 }

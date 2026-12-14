@@ -25,7 +25,15 @@ export function SiteFooter() {
             </nav>
           ))}
         </div>
-        <p className={`${rule} mt-12 pt-6 text-sm text-white/80`}>© {new Date().getFullYear()} Xoto. This is a demo: the people shown are made up and no real care is offered.</p>
+        <div className={`${rule} mt-12 pt-6 text-sm text-white/80`}>
+          <p>© {new Date().getFullYear()} Xoto. Xoto is the property of Satyam Mishra. All rights reserved.</p>
+          <p className="mt-1 flex flex-wrap items-center gap-x-4">
+            <span>Contact: Satyam Mishra</span>
+            <a href="mailto:s24400323@gmail.com" className="inline-flex min-h-11 items-center text-white underline underline-offset-4">s24400323@gmail.com</a>
+            <a href="tel:+918700942427" className="inline-flex min-h-11 items-center text-white underline underline-offset-4">8700942427</a>
+          </p>
+          <p className="mt-1">This is a proof of concept and an initial MVP: the people shown are made up and no real care is offered.</p>
+        </div>
         <p className={`${rule} mt-6 pt-6 text-sm text-white/80`}>
           Need help right now? <CrisisLink className="inline-flex min-h-11 items-center font-medium text-white underline underline-offset-4" />
         </p>

@@ -15,7 +15,7 @@ export function ReportButton({ subject, className = "", onOpenChange }: { subjec
     onOpenChange?.(true);
     return () => onOpenChange?.(false);
   }, [state, onOpenChange]);
-  if (state === "sent") return <p data-still role="status" tabIndex={-1} ref={focusOnMount} className="order-last w-full py-3 text-center text-sm font-bold">Report noted. (Demo: saved in this browser only.)</p>;
+  if (state === "sent") return <p data-still role="status" tabIndex={-1} ref={focusOnMount} className="order-last w-full py-3 text-center text-sm font-bold">Report noted. (Saved in this browser only.)</p>;
   if (state === "closed")
     return (
       <button type="button" ref={(el) => { if (el && back.current) { back.current = false; el.focus(); } }} onClick={() => setState("open")} className={`min-h-11 px-2 text-sm font-bold underline underline-offset-4 ${className}`}>

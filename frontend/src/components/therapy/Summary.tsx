@@ -29,7 +29,7 @@ export function Summary({ id }: { id: string }) {
   ];
   return (
     <div className={page}>
-      <h1 className="text-2xl font-semibold">Session summary</h1>
+      <h1 className="text-2xl font-semibold">Your session with {s.proName} has ended</h1>
       <dl className={`${card} divide-y divide-border`}>
         {rows.map(([k, v]) => (
           <div key={k} className="flex justify-between gap-4 py-3 text-sm"><dt className="text-muted-foreground">{k}</dt><dd className="text-right font-bold capitalize">{v}</dd></div>

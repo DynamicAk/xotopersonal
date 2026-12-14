@@ -30,7 +30,6 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
           <div>
             <h1 className="text-2xl font-semibold">{p.name}</h1>
             <p className="text-sm">{p.qualification}</p>
-            <p className="text-sm font-bold">{p.registration}</p>
           </div>
         </section>
         <p className="text-sm text-muted-foreground">

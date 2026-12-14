@@ -66,7 +66,7 @@ export async function completeFirebaseLogin(identity: FirebaseUser): Promise<Use
   if (pending?.identity === identity) return pending.promise;
   const promise = (async () => {
     const me = await retryDropped(() => backend.initializeUser());
-    const profile = await retryDropped(() => backend.getMyProfile());
+    const profile = me.role === "professional" ? await retryDropped(() => backend.getMyProfile()) : null;
     if (me.uid !== identity.uid || firebaseAuth().currentUser !== identity) throw new Error("Your sign-in changed. Try again.");
     const door = doorFor(me, profile);
     const user: User = { uid: me.uid, chatUserId: me.uid, email: identity.email ?? undefined, phone: identity.phoneNumber ?? "", door,

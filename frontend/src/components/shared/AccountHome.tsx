@@ -195,7 +195,7 @@ function Help({ member = true }: { member?: boolean }) {
 const CLEARS: Record<Door, string> = {
   member: "your sign-in, answers, wallet, blocked list and any paused chat",
   companion: "your sign-in, your application and any paused chat",
-  therapist: "your sign-in and the demo bookings and profile edits",
+  therapist: "your sign-in and the test bookings and profile edits",
   admin: "your sign-in on this device",
 };
 

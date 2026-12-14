@@ -28,7 +28,7 @@ export function CurrentChat({ chat, onSaid }: { chat: DeskChat; onSaid: (words: 
     <section aria-labelledby="open-chat" className={`${roomCard} space-y-3`}>
       <h2 id="open-chat" className="text-xl font-bold [overflow-wrap:anywhere]">In a chat with {chat.member}</h2>
       <p className="[overflow-wrap:anywhere]">{chat.topic}. {lengthOf(seconds)} so far{seconds < FREE_SECONDS ? ", and the first minute is free for them" : ""}.</p>
-      <p className="rounded-xl border border-pop-ink bg-pop-sun p-3 text-sm">Demo: there’s no chat server for this profile, so no messages appear.</p>
+      <p className="rounded-xl border border-pop-ink bg-pop-sun p-3 text-sm">This is a proof of concept and an initial MVP: there’s no chat server for this profile, so no messages appear.</p>
       {ending ? (
         <div className="space-y-2" onKeyDown={(e) => { if (e.key === "Escape") keep(); }}>
           <p className="font-bold">End the chat now? You can’t reopen it.</p>

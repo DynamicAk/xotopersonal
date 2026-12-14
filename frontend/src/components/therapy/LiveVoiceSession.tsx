@@ -98,6 +98,8 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
         await cancelVoiceCall(sessionId);
       } else if (status === "active") {
         await endVoiceCall(sessionId);
+        router.replace(`/therapy/voice/${encodeURIComponent(sessionId)}/ended`);
+        return;
       }
       router.replace(returnPath);
     } catch (error) {
@@ -156,7 +158,7 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
               {ending ? "Cancelling…" : "Cancel request"}
             </button>
           ) : ended || problem ? (
-            <button type="button" className="call-action" onClick={() => router.replace(returnPath)}>
+            <button type="button" className="call-action" onClick={() => router.replace(session?.status === "completed" ? `/therapy/voice/${encodeURIComponent(sessionId)}/ended` : returnPath)}>
               {backLabel}
             </button>
           ) : null}

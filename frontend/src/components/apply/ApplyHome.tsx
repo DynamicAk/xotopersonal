@@ -28,7 +28,7 @@ function Body({ again }: { again: boolean }) {
   const { view, check, retry } = useApplication();
   const online = useOnline();
   if (view.kind === "loading") return <Loading label="Checking your account" />;
-  if (view.kind === "demo") return <div className={page}><h1 className="text-2xl font-semibold">Apply to work on Xoto</h1><p className="rounded-2xl bg-muted p-4 text-sm">Applications need a signed-in Xoto account. This build is in demo mode, so nothing can be sent.</p></div>;
+  if (view.kind === "demo") return <div className={page}><h1 className="text-2xl font-semibold">Apply to work on Xoto</h1><p className="rounded-2xl bg-muted p-4 text-sm">Applications need a signed-in Xoto account. This is a proof of concept and an initial MVP, so nothing can be sent.</p></div>;
   if (view.kind === "failed") {
     return (
       <div className={page}>

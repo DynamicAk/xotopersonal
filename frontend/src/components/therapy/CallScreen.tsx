@@ -152,7 +152,7 @@ function Call({ id, side = "member" }: { id: string; side?: Side }) {
         <h1 className="text-2xl font-semibold">Waiting room</h1>
         <p className="font-bold [overflow-wrap:anywhere]">With {session.proName}: {session.mode}, {session.blockMinutes} minutes.</p>
         <p>{session.mode === "video" ? "Check your camera and microphone before you join." : "Check your microphone before you join."}</p>
-        {wantsVideo && stream && <video ref={video} autoPlay muted playsInline aria-label="Your camera preview" className="aspect-video w-full rounded-2xl bg-muted object-cover" />}
+        {wantsVideo && stream && <video ref={video} autoPlay muted playsInline aria-label="Your camera preview" className="mx-auto aspect-square w-48 rounded-full border-4 border-pop-tangerine bg-muted object-cover" />}
         {denied ? (
           <div role="alert" className="space-y-3 rounded-2xl border border-destructive p-4">
             <h2 className="text-lg font-semibold">We can’t reach your {wantsVideo ? "camera or microphone" : "microphone"}</h2>
@@ -185,8 +185,8 @@ function Call({ id, side = "member" }: { id: string; side?: Side }) {
       <div className="flex min-h-[min(18rem,40dvh)] flex-1 flex-col items-center justify-center gap-3 rounded-3xl bg-muted p-4 text-center [@media(max-height:500px)]:min-h-0 [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-2">
         {side === "member" ? <Avatar id={session.proId} className="size-24 [@media(max-height:500px)]:hidden" /> : <span aria-hidden className="display flex size-24 items-center justify-center rounded-3xl bg-pop-sky text-4xl font-extrabold text-pop-ink [@media(max-height:500px)]:hidden">{initialOf(session.proName.replace(/^Dr\.\s*/, ""))}</span>}
         <h1 ref={focusOnMount} tabIndex={-1} className="text-xl font-semibold [overflow-wrap:anywhere]">{session.proName}</h1>
-        <p className="text-sm text-muted-foreground">Demo: the other side isn’t connected yet.</p>
-        {wantsVideo && <video ref={(el) => { if (el) el.srcObject = stream!; }} autoPlay muted playsInline aria-label="Your camera" className="aspect-video w-40 self-end rounded-xl bg-background object-cover [@media(max-height:500px)]:w-20" />}
+        <p className="text-sm text-muted-foreground">This is a proof of concept and an initial MVP: the other side isn’t connected yet.</p>
+        {wantsVideo && <video ref={(el) => { if (el) el.srcObject = stream!; }} autoPlay muted playsInline aria-label="Your camera" className="aspect-square w-28 self-end rounded-full border-4 border-pop-tangerine bg-background object-cover [@media(max-height:500px)]:w-16" />}
       </div>
       {ending ? (
         // One tap must not end a paid session: ask, with the time that would be given up.

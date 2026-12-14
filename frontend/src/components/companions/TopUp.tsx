@@ -11,7 +11,7 @@ export function TopUpChips({ onAdd }: { onAdd: (amount: number) => void }) {
           </button>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">Demo top-up: no real money moves.</p>
+      <p className="text-xs text-muted-foreground">This is a proof of concept and an initial MVP: no real money moves.</p>
     </div>
   );
 }

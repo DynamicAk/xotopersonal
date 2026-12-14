@@ -66,7 +66,7 @@ function Gate({ children }: { children: React.ReactNode }) {
   }, [client, attempt]);
 
   if (access === "checking") return <Loading label="Checking your account" />;
-  if (access === "demo") return <Plain title="Admin"><p>The admin screens need the live Xoto backend and an admin account. The demo has neither.</p></Plain>;
+  if (access === "demo") return <Plain title="Admin"><p>The admin screens need the live Xoto backend and an admin account. This proof of concept has neither.</p></Plain>;
   if (access === "denied") {
     return (
       <Plain title="This is for Xoto admins">

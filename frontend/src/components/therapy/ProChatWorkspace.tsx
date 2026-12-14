@@ -9,6 +9,7 @@ import { Avatar } from "@/components/shared/ui";
 import { useLiveSessions } from "@/hooks/useLiveSessions";
 import { useNow } from "@/hooks/useNow";
 import { useOnline } from "@/hooks/useOnline";
+import { usePhoneBack } from "@/hooks/usePhoneBack";
 import { backend, type LiveSession } from "@/services/backend";
 import {
   listChatConversations,
@@ -47,6 +48,7 @@ export function ProChatWorkspace() {
   const [tab, setTab] = useState<LeftTab>("chats");
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const backFromChat = usePhoneBack(!!selectedId, () => setSelectedId(null));
   const [query, setQuery] = useState("");
   const [loadingChats, setLoadingChats] = useState(true);
   const [chatProblem, setChatProblem] = useState("");
@@ -255,7 +257,7 @@ export function ProChatWorkspace() {
   const activeProblem = tab === "chats" ? chatProblem : sessionProblem || sessionsError;
 
   return (
-    <div className="grid h-full min-h-[28rem] flex-1 max-md:max-h-[75dvh] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[minmax(320px,400px)_1fr]">
+    <div className="grid h-full flex-1 max-md:max-h-[75dvh] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[minmax(320px,400px)_1fr]">
       {/* Left vertical pane: 3 tabs + scrollable requests/chats */}
       <aside
         aria-label="Requests and chats"
@@ -647,7 +649,7 @@ export function ProChatWorkspace() {
             key={selectedId}
             conversationId={selectedId}
             embedded
-            onBack={() => setSelectedId(null)}
+            onBack={backFromChat}
           />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">

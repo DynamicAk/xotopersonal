@@ -212,7 +212,7 @@ export function Done({ application }: { application: SavedApplication | null }) 
   return (
     <div className="space-y-5">
       <p role="status" className="rounded-2xl bg-pop-sun p-4 font-bold text-pop-ink">{remote || saved}</p>
-      {application && !application.sentToBackend && <p className="rounded-2xl bg-muted p-4 text-sm">Demo build: your answers are saved in this browser only. Nothing has been sent to Xoto’s server.</p>}
+      {application && !application.sentToBackend && <p className="rounded-2xl bg-muted p-4 text-sm">This is a proof of concept and an initial MVP: your answers are saved in this browser only. Nothing has been sent to Xoto’s server.</p>}
       <NextSteps />
       <Link href="/" className={textLink}>Back to the home page</Link>
     </div>

@@ -231,7 +231,7 @@ export function ConversationRoom({
           className="size-11"
         />
         <div className="min-w-0 flex-1">
-          <h2 className="line-clamp-1 text-base font-semibold leading-tight wrap-anywhere">{peerName}</h2>
+          <h2 className="line-clamp-2 text-base font-semibold leading-tight wrap-anywhere">{peerName}</h2>
           <p role="status" className="mt-0.5 flex items-center gap-1.5 text-xs">
             {status !== CHAT_OPEN && <span aria-hidden className="inline-block size-2 rounded-full bg-pop-sun" />}
             {statusText}

@@ -40,11 +40,11 @@ const cheapest = Math.min(...COMPANIONS.map((c) => c.ratePerMin));
 
 const WAYS = [
   { href: "/friends", kind: "Companions", title: "A friendly companion, by the minute", points: ["Pick a mood, pass or say hi", "Text chat with a verified adult", "Strictly non-sexual, not therapy"], price: `From ₹${cheapest}/min · first minute free`, cta: "Meet companions" },
-  { href: "/people", kind: "Professionals", title: "A registered professional, by the session", points: ["Voice or video, often today", "RCI or NMC number on every profile", "For stress, sleep, anxiety and more"], price: `${fromSession} to ${toSession} for 50 minutes`, cta: "See professionals" },
+  { href: "/people", kind: "Professionals", title: "A registered professional, by the session", points: ["Voice or video, often today", "Registered professionals only", "For stress, sleep, anxiety and more"], price: `${fromSession} to ${toSession} for 50 minutes`, cta: "See professionals" },
 ];
 
 const SAFETY = [
-  ["Registration on every profile", "Each professional’s RCI or NMC number is on their card and profile. In this demo the numbers are marked DEMO."],
+  ["Registered professionals", "Xoto lists registered counsellors, psychologists and psychiatrists only."],
   ["Price before anything else", "You see the full price before you’re asked for a phone number or payment."],
   ["Report and block, always", "Every profile, chat and session has Report. In a chat, End and Block never leave the screen."],
   ["Companions are friends, not therapists", "Chats are friendly and strictly non-sexual. Anything clinical goes to a registered professional."],

@@ -1,8 +1,6 @@
 "use client";
 
-import { IncomingChatRequests } from "@/components/companions/IncomingChatRequests";
-import { IncomingVoiceCallRequests } from "@/components/companions/IncomingVoiceCallRequests";
-import { MyChats } from "@/components/companions/MyChats";
+import { ProChatWorkspace } from "@/components/therapy/ProChatWorkspace";
 import { Empty, Loading, Offline, page } from "@/components/shared/ui";
 import { useClient } from "@/hooks/useClient";
 import { useOnline } from "@/hooks/useOnline";
@@ -22,12 +20,13 @@ export function DeskChats() {
     );
   }
   return (
-    <div className={`${page} lg:max-w-5xl lg:py-8 lg:*:max-w-3xl`}>
-      <h1 className="display text-4xl leading-none font-extrabold tracking-[-0.02em] lg:text-6xl">Chats and calls</h1>
+    <div data-fill className="[--muted:#eaf3ff] mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col gap-3 px-4 py-3 max-md:overflow-y-auto md:overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-baseline gap-x-4 gap-y-1 rounded-2xl border border-border bg-card px-4 py-2.5">
+        <h1 className="text-xl font-semibold">Chats and calls</h1>
+        <p className="text-xs text-muted-foreground max-md:hidden">Accept a request and the chat opens beside the list.</p>
+      </div>
       <Offline online={connected} />
-      <IncomingChatRequests />
-      <IncomingVoiceCallRequests />
-      <MyChats />
+      <ProChatWorkspace />
     </div>
   );
 }

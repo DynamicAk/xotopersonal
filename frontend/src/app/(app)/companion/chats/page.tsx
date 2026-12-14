@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "Chats · Xoto" };
 
 export default function Page() {
   return (
-    <main data-room data-desk className="room-flat flex flex-1 flex-col">
+    <main data-room data-desk className="room-flat flex min-h-0 flex-1 flex-col">
       <CompanionOnly><DeskChats /></CompanionOnly>
     </main>
   );

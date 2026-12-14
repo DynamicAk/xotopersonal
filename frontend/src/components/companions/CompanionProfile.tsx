@@ -155,7 +155,7 @@ function Editor({ draft: first, live, locked, save }: Loaded) {
 
           {!locked && (
             <div className="space-y-3">
-              <p ref={status} tabIndex={-1} id={`${id}-status`} role="status" className="text-sm font-bold">{(changed && problem) || (state === "saved" ? (live ? "Saved." : "Saved in this browser. (Demo: members still see the old card.)") : changed ? "You have unsaved changes." : "No changes to save.")}</p>
+              <p ref={status} tabIndex={-1} id={`${id}-status`} role="status" className="text-sm font-bold">{(changed && problem) || (state === "saved" ? (live ? "Saved." : "Saved in this browser. (Members still see the old card.)") : changed ? "You have unsaved changes." : "No changes to save.")}</p>
               {failed && <p role="alert" className="text-sm font-bold text-destructive">{failed}</p>}
               <button type="submit" className={`${cta} lg:w-fit lg:px-10`} disabled={!changed || !!problem || state === "saving" || !connected} aria-describedby={`${id}-status`}>{state === "saving" ? "Saving…" : "Save changes"}</button>
               {changed && <button type="button" className={textLink} onClick={() => { unsaved = null; setDraft(kept); setFailed(""); }}>Discard changes</button>}

@@ -65,7 +65,7 @@ function Desk({ onSaid }: { onSaid: (words: string) => void }) {
             <div key={k} className="flex flex-col-reverse justify-end"><dt>{k}</dt><dd className="display text-2xl font-extrabold whitespace-nowrap tabular-nums lg:text-3xl">{v}</dd></div>
           ))}
         </dl>
-        <p className="text-sm">Demo rate {rupees(DEMO_RATE)}/min. Your share isn’t decided yet, so this isn’t what you earn.</p>
+        <p className="text-sm">Test rate {rupees(DEMO_RATE)}/min. Your share isn’t decided yet, so this isn’t what you earn.</p>
         <Link className={textLink} href="/companion/chats">See all chats</Link>
       </section>
     </>
@@ -207,8 +207,8 @@ export function CompanionHome() {
         : <p className="text-sm">Chat requests aren’t connected to this account yet.</p>)}
       {demo && (
         <div className="space-y-2 text-sm">
-          <p>Demo build: your answers are saved in this browser only. Nothing has been sent to Xoto’s server, and nobody reviews them. In the real app the Xoto team approves profiles.</p>
-          {!demo.approved && <button type="button" className="min-h-11 font-bold underline underline-offset-4" onClick={() => { approveDemo(); setView({ ...demo, approved: true }); setSaid("You’re approved. Switch on when you want to chat."); }}>Approve my profile (demo only)</button>}
+          <p>This is a proof of concept and an initial MVP: your answers are saved in this browser only. Nothing has been sent to Xoto’s server, and nobody reviews them. In the real app the Xoto team approves profiles.</p>
+          {!demo.approved && <button type="button" className="min-h-11 font-bold underline underline-offset-4" onClick={() => { approveDemo(); setView({ ...demo, approved: true }); setSaid("You’re approved. Switch on when you want to chat."); }}>Approve my profile (test only)</button>}
         </div>
       )}
       {(demo ? !demo.approved : profile?.approval_status === "pending") && <NextSteps />}

@@ -3,11 +3,11 @@ import type { Mode, Professional } from "./types.ts";
 
 // Synthetic people only. Registration numbers are demo placeholders, not real RCI/NMC entries.
 export const PROFESSIONALS: Professional[] = [
-  { id: "p1", name: "Dr. Meera Nair", qualification: "M.Phil Clinical Psychology", registration: "RCI DEMO-0142", languages: ["English", "Hindi", "Malayalam"], concerns: ["sleep", "worry", "low"], modes: ["voice", "video"], priceInr: 900, blockMinutes: 50, availableNow: true },
-  { id: "p2", name: "Arjun Deshmukh", qualification: "MA Counselling Psychology", registration: "RCI DEMO-0377", languages: ["English", "Hindi", "Marathi"], concerns: ["work", "worry", "relationships"], modes: ["voice", "video"], priceInr: 700, blockMinutes: 50, availableNow: true },
-  { id: "p3", name: "Dr. Farah Siddiqui", qualification: "MD Psychiatry", registration: "NMC DEMO-2210", languages: ["English", "Hindi", "Urdu"], concerns: ["sleep", "low"], modes: ["video"], priceInr: 1400, blockMinutes: 50, availableNow: true },
-  { id: "p4", name: "Kavya Raman", qualification: "M.Sc Clinical Psychology", registration: "RCI DEMO-0518", languages: ["English", "Tamil"], concerns: ["low", "grief", "relationships"], modes: ["voice", "video"], priceInr: 800, blockMinutes: 50, availableNow: true },
-  { id: "p5", name: "Imran Sheikh", qualification: "MA Counselling Psychology", registration: "RCI DEMO-0621", languages: ["English", "Hindi"], concerns: ["work", "grief"], modes: ["voice"], priceInr: 650, blockMinutes: 50, availableNow: false, nextSlot: "Today, 6:30 pm" },
+  { id: "p1", name: "Dr. Meera Nair", qualification: "M.Phil Clinical Psychology", registration: "", languages: ["English", "Hindi", "Malayalam"], concerns: ["sleep", "worry", "low"], modes: ["voice", "video"], priceInr: 900, blockMinutes: 50, availableNow: true },
+  { id: "p2", name: "Arjun Deshmukh", qualification: "MA Counselling Psychology", registration: "", languages: ["English", "Hindi", "Marathi"], concerns: ["work", "worry", "relationships"], modes: ["voice", "video"], priceInr: 700, blockMinutes: 50, availableNow: true },
+  { id: "p3", name: "Dr. Farah Siddiqui", qualification: "MD Psychiatry", registration: "", languages: ["English", "Hindi", "Urdu"], concerns: ["sleep", "low"], modes: ["video"], priceInr: 1400, blockMinutes: 50, availableNow: true },
+  { id: "p4", name: "Kavya Raman", qualification: "M.Sc Clinical Psychology", registration: "", languages: ["English", "Tamil"], concerns: ["low", "grief", "relationships"], modes: ["voice", "video"], priceInr: 800, blockMinutes: 50, availableNow: true },
+  { id: "p5", name: "Imran Sheikh", qualification: "MA Counselling Psychology", registration: "", languages: ["English", "Hindi"], concerns: ["work", "grief"], modes: ["voice"], priceInr: 650, blockMinutes: 50, availableNow: false, nextSlot: "Today, 6:30 pm" },
 ];
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

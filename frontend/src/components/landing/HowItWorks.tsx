@@ -23,10 +23,10 @@ function Who({ id, name, line }: { id: string; name: string; line: string }) {
 // Each screen is a still of our own product, built from the same data.
 const STEPS = [
     { title: "Pick someone and send a request", text: "See their registration number and price first. Choose voice or video.", screen: (
-      <><Who id={pro.id} name={pro.name} line={pro.registration} /><p className="flex justify-between rounded-2xl border border-border p-3 text-sm font-bold"><span>{pro.blockMinutes}-minute session</span><span>{rupees(pro.priceInr)}</span></p><p className={button}>Send request</p></>
+      <><Who id={pro.id} name={pro.name} line={pro.qualification} /><p className="flex justify-between rounded-2xl border border-border p-3 text-sm font-bold"><span>{pro.blockMinutes}-minute session</span><span>{rupees(pro.priceInr)}</span></p><p className={button}>Send request</p></>
     ) },
     { title: "Pay once they accept", text: "Nothing is charged for asking. Payment is by UPI.", screen: (
-      <><Who id={pro.id} name={pro.name} line="Accepted your request" /><p className={button}>Pay {rupees(pro.priceInr)} with UPI</p><p className="text-center text-xs text-muted-foreground">Test checkout in this demo</p></>
+      <><Who id={pro.id} name={pro.name} line="Accepted your request" /><p className={button}>Pay {rupees(pro.priceInr)} with UPI</p><p className="text-center text-xs text-muted-foreground">Test checkout: no real money moves</p></>
     ) },
     { title: "Talk", text: "Check your microphone, join, and see the time left on screen.", screen: (
       <><p className="text-center text-3xl font-bold tabular-nums">48:12</p><div className="flex flex-col items-center gap-2 rounded-3xl bg-muted py-6"><Avatar id={pro.id} className="size-24" /><p className="font-bold">{pro.name}</p></div><div className="flex justify-center gap-3"><span className="flex size-12 items-center justify-center rounded-full border border-input"><Mic className="size-5" /></span><span className="flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground"><PhoneOff className="size-5" /></span></div></>

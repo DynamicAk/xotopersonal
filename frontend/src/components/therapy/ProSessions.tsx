@@ -110,7 +110,7 @@ function Sessions() {
           </ul>
         </section>
       ))}
-      <p className="text-sm text-muted-foreground">Demo: these bookings and clients are made up and kept in this browser.</p>
+      <p className="text-sm text-muted-foreground">This is a proof of concept and an initial MVP: these bookings and clients are made up and kept in this browser.</p>
     </div>
   );
 }

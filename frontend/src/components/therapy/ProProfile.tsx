@@ -102,7 +102,7 @@ function Editor({ profile, live }: Loaded) {
   const rating = profile.rating_count ? `${profile.rating_average?.toFixed(1)} from ${profile.rating_count}` : "No ratings yet";
   const fixed: [string, string][] = [
     ["Qualifications", profile.qualifications.join(", ") || "None on file"],
-    ...(live ? [] : ([["Registration", DEMO_PRO.registration], ["Languages", DEMO_PRO.languages.join(", ")], ["Session price", `${rupees(DEMO_PRO.priceInr)} for ${DEMO_PRO.blockMinutes} min`]] as [string, string][])),
+    ...(live ? [] : ([["Languages", DEMO_PRO.languages.join(", ")], ["Session price", `${rupees(DEMO_PRO.priceInr)} for ${DEMO_PRO.blockMinutes} min`]] as [string, string][])),
     ["Rating", rating],
   ];
 
@@ -133,7 +133,7 @@ function Editor({ profile, live }: Loaded) {
             <textarea id={`${id}-bio`} className={`${field} min-h-36`} maxLength={3000} value={edit.bio} disabled={!editable} onChange={(e) => change({ bio: e.target.value })} aria-describedby={`${id}-count`} />
             <p id={`${id}-count`} className="text-right text-sm text-muted-foreground tabular-nums">{edit.bio.length} of 3000</p>
           </div>
-          <p ref={status} tabIndex={-1} id={`${id}-status`} role="status" className="text-sm font-bold">{!editable ? "You can edit once your profile is approved." : (!untitled && problem) || (state === "saved" ? (live ? "Saved." : "Saved in this browser. (Demo: the public page doesn’t change.)") : changed ? "You have unsaved changes." : "No changes to save.")}</p>
+          <p ref={status} tabIndex={-1} id={`${id}-status`} role="status" className="text-sm font-bold">{!editable ? "You can edit once your profile is approved." : (!untitled && problem) || (state === "saved" ? (live ? "Saved." : "Saved in this browser. (The public page doesn’t change.)") : changed ? "You have unsaved changes." : "No changes to save.")}</p>
           {failed && <p role="alert" className="text-sm font-bold text-destructive">{failed}</p>}
           <button type="submit" className={`${cta} lg:w-fit lg:px-10`} disabled={!editable || !changed || !!problem || state === "saving" || !connected} aria-describedby={`${id}-status`}>{state === "saving" ? "Saving…" : "Save changes"}</button>
           {changed && <button type="button" className={textLink} onClick={() => { draft = null; setEdit(kept); setFailed(""); }}>Discard changes</button>}

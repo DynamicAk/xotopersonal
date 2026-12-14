@@ -75,7 +75,7 @@ function Flow({ pro }: { pro: Professional }) {
         <Avatar id={pro.id} morph />
         <div className="min-w-0">
           <p className="font-bold">{pro.name}</p>
-          <p className="text-sm text-muted-foreground">{pro.registration} · {rupees(pro.priceInr)} for {pro.blockMinutes} min</p>
+          <p className="text-sm text-muted-foreground">{rupees(pro.priceInr)} for {pro.blockMinutes} min</p>
         </div>
       </div>
       <Offline online={online} />
@@ -131,7 +131,7 @@ function Flow({ pro }: { pro: Professional }) {
       {(state === "payment_pending" || state === "failed") && (
         <div className="space-y-4">
           <h1 className="text-2xl font-semibold">Pay {rupees(session!.priceInr)}</h1>
-          <p className="rounded-xl bg-muted px-4 py-3 text-sm font-bold">Demo checkout: no money moves and no payment details are asked.</p>
+          <p className="rounded-xl bg-muted px-4 py-3 text-sm font-bold">Test checkout: no money moves and no payment details are asked.</p>
           {state === "failed" ? (
             <>
               <p role="alert" className="font-bold text-destructive">The payment didn’t go through. You haven’t been charged.</p>

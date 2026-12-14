@@ -10,7 +10,8 @@ export const demoDoor = (role: string | undefined, applied: boolean): Door =>
 /** Which home this account belongs to. With a signed-in session the backend decides; in the demo the number and the saved application do. */
 export async function whereTo(): Promise<Door> {
   if (await backend.hasToken()) {
-    const [me, profile] = await Promise.all([backend.getMe(), backend.getMyProfile()]);
+    const me = await backend.getMe();
+    const profile = me.role === "professional" ? await backend.getMyProfile() : null;
     if (getUser()?.uid !== me.uid) throw new Error("Your sign-in changed. Try again.");
     const door = doorFor(me, profile);
     syncVerifiedDoor(me.uid, door);

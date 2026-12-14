@@ -1,13 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Aside } from "@/components/onboarding/Aside";
 import { Frame } from "@/components/onboarding/Frame";
-import { AboutStep, CompanionFacts, Done, NameStep, Preview, PromptsStep, RoleStep, TopicsStep, VibeStep, WantStep } from "@/components/onboarding/ProfileSteps";
+import { AboutStep, CompanionFacts, Done, NameStep, Preview, PromptsStep, TopicsStep, VibeStep, WantStep } from "@/components/onboarding/ProfileSteps";
 import { HowStep, LanguageStep, Matches, MindStep } from "@/components/onboarding/TalkSteps";
-import { cta, ghost, Loading, rupees, textLink } from "@/components/shared/ui";
+import { cta, ghost, Loading, rupees } from "@/components/shared/ui";
 import { LoginForm } from "@/components/therapy/LoginForm";
 import { POLICY } from "@/content/policy";
 import { useClient } from "@/hooks/useClient";
@@ -81,7 +80,6 @@ function Router({ fixed }: { fixed?: Path }) {
     return !signin && params.get("as") === "pro" ? { ...saved, as: "companion", pro: true } : saved;
   });
   const [full, setFull] = useState(false);
-  const [adult, setAdult] = useState(false);
   // Identity shown when the account cannot open the therapist workspace.
   const [denied, setDenied] = useState("");
   const [sending, setSending] = useState(false);
@@ -95,13 +93,15 @@ function Router({ fixed }: { fixed?: Path }) {
   }, []);
 
   const user = getUser();
-  const ready = !!user && read("adult", false);
+  const ready = !!user;
   const applied = getApplication();
   const next = params.get("next");
   const companion = draft.as === "companion" && !draft.pro;
   const path: Path = fixed ?? (companion ? "companion" : draft.want === "companion" ? "friend" : "talk");
   const wanted = params.get("step") ?? "";
-  const step = resolveStep(path, wanted, ready, draft, !!applied);
+  // /start opens straight on sign-up: the "What brings you here?" question is gone.
+  const resolved = resolveStep(path, wanted, ready, draft, !!applied);
+  const step = resolved === "role" ? "account" : resolved;
 
   const url = (s: Step) => `${fixed ? "/therapy/match?" : "/start?"}step=${s}`;
   // Each kind of account has one home. Someone who chose "companion" and has not applied yet starts the questions instead.
@@ -177,17 +177,8 @@ function Router({ fixed }: { fixed?: Path }) {
     }
   }
 
-  // Signed in already; only the age confirmation is missing.
-  const confirm = (then: () => void) => (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (!adult) return; write("adult", true); then(); }}>
-      <label className="flex min-h-12 cursor-pointer items-center gap-3 font-bold"><input type="checkbox" className="size-6 shrink-0 accent-(--primary)" checked={adult} onChange={(e) => setAdult(e.target.checked)} />I’m 18 or older and I’ll be respectful.</label>
-      {!adult && <p id="confirm-hint" className="text-sm text-muted-foreground">Tick the box to continue.</p>}
-      <button type="submit" className={cta} disabled={!adult} aria-describedby={adult ? undefined : "confirm-hint"}>Continue</button>
-    </form>
-  );
-
   const props = { draft, update };
-  const professionalHint = demoAuth && draft.pro && !live && <p className="rounded-2xl bg-muted p-4 text-sm">Choose Demo professional to open the test workspace.</p>;
+  const professionalHint = demoAuth && draft.pro && !live && <p className="rounded-2xl bg-muted p-4 text-sm">Choose Professional to open the test workspace.</p>;
   // Show price, rules, and payouts before sign-in.
   const facts = draft.pro ? professionalHint : companion ? <CompanionFacts /> : <Facts />;
 
@@ -220,10 +211,10 @@ function Router({ fixed }: { fixed?: Path }) {
   if (signin) {
     if ((arrived && !problem) || deciding) return <Loading label="Taking you in" />;
     return (
-      <Frame screen="signin" order={0} title="Sign in" aside={<Aside scene="signin" draft={draft} />}>
-        {user ? <Next label="Try again" onClick={signedIn} /> : <LoginForm onDone={signedIn} optionalSignInConfirmation />}
+      // Back to wherever they came from; a fresh tab has nothing behind it, so it goes to the landing page.
+      <Frame screen="signin" order={0} title="Sign in" onBack={() => (window.history.length > 1 ? router.back() : router.replace("/"))} aside={<Aside scene="signin" draft={draft} />}>
+        {user ? <Next label="Try again" onClick={signedIn} /> : <LoginForm onDone={signedIn} />}
         {problem && <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>}
-        <Link href="/start" className={textLink}>New here? Get started</Link>
       </Frame>
     );
   }
@@ -236,7 +227,7 @@ function Router({ fixed }: { fixed?: Path }) {
   const why = missing(step, draft, !!applied);
   // Opened from "Change" on the card: one edit, then straight back to the card.
   const editing = companion && params.get("from") === "preview" && step !== "preview" && step !== "done";
-  const back = step === "done" || (fixed && index === 0) ? undefined : retreat(index > 0 ? url(steps[index - 1]) : "/");
+  const back = step === "done" || (fixed && index === 0) ? undefined : retreat(index > 0 && step !== "account" ? url(steps[index - 1]) : "/");
   // A real session applies through POST /professionals/apply; without one this is the demo and nothing leaves the browser.
   const send = async () => {
     setSending(true);
@@ -267,7 +258,7 @@ function Router({ fixed }: { fixed?: Path }) {
     : path === "friend" && !upcoming ? <Next label="See companions" onClick={() => router.push("/friends")} why={why} />
     : editing ? <Next label="Back to your card" onClick={() => push(url("preview"))} why={why} />
     : <Next label={upcoming === "matches" ? "Show my matches" : "Continue"} onClick={() => push(url(upcoming))} why={why} />;
-  const scene = step === "role" || step === "account" || path === "friend" ? "welcome" : companion ? "companion" : "talk";
+  const scene = step === "account" || path === "friend" ? "welcome" : companion ? "companion" : "talk";
 
   return (
     <Frame
@@ -277,11 +268,10 @@ function Router({ fixed }: { fixed?: Path }) {
       aside={fixed ? undefined : <Aside scene={scene} draft={draft} />}
     >
       {full && <p role="alert" className="text-sm font-bold text-destructive">This browser’s storage is full, so a refresh would lose your answers.</p>}
-      {step === "role" && <RoleStep {...props} />}
       {step === "account" && (
         <>
           {facts}
-          {user ? confirm(signedIn) : <LoginForm onDone={signedIn} />}
+          {user ? <Next label="Continue" onClick={signedIn} /> : <LoginForm onDone={signedIn} register />}
         </>
       )}
       {demoAuth && (step === "mind" || step === "language" || step === "how") && <MatchCount draft={draft} />}

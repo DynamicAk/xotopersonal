@@ -151,6 +151,34 @@
   min-height: 0;
 }
 
+/* Phone chat (member, companion, professional): the list and an open chat each get the whole screen, as in a messaging app. */
+/* shortcut: keyed on the "Chat window" / "Requests and chats" / "Chats and people" aria-labels and the open pane's .flex class (ProChatWorkspace, MemberChats); rename those and this stops applying. Upgrade to a data-chat-open attribute if it keeps drifting. */
+@media (max-width: 767px) {
+  /* A chat is open: the page title, banners and tab bar step aside so the messages and the box get the height. */
+  [data-world="therapy"]:has(section[aria-label="Chat window"].flex) nav[aria-label="Main"] {
+    display: none;
+  }
+  [data-fill]:has(section[aria-label="Chat window"].flex) {
+    padding: 0;
+    gap: 0;
+  }
+  [data-fill]:has(section[aria-label="Chat window"].flex) > :not(:has(section[aria-label="Chat window"])) {
+    display: none;
+  }
+  [data-fill] > :has(> section[aria-label="Chat window"].flex) {
+    max-height: none;
+    border-width: 0;
+    border-radius: 0;
+  }
+  /* Thumb-sized controls in the list, and 16px text so iOS does not zoom the page when the search is focused. */
+  aside:is([aria-label="Requests and chats"], [aria-label="Chats and people"]) :is(button, input) {
+    min-height: 2.75rem;
+  }
+  aside:is([aria-label="Requests and chats"], [aria-label="Chats and people"]) input {
+    font-size: 1rem;
+  }
+}
+
 /* A short window (Android with the keyboard open, a phone on its side): a chat's tabs give their room to the messages. */
 @media (max-height: 520px) {
   [data-world="therapy"]:has([data-fill]) nav[aria-label="Main"] {
