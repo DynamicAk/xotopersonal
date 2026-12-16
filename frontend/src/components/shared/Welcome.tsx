@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Loading, page } from "@/components/shared/ui";
+import { useMemberProfile } from "@/components/shared/MemberProfile";
 import { useClient } from "@/hooks/useClient";
 import { homeFor, whereTo } from "@/services/door";
 import { chooseWant, restore } from "@/services/onboarding";
@@ -19,6 +20,7 @@ export function Welcome() {
   const signedIn = client && !!getUser();
   // Only members choose here. Therapists and companions have their own home, so nobody is shown actions that are not theirs.
   const [member, setMember] = useState(false);
+  const { profile } = useMemberProfile(member ? getUser()?.uid : undefined);
   useEffect(() => {
     if (!client) return;
     if (!signedIn) {
@@ -35,7 +37,7 @@ export function Welcome() {
   }, [client, signedIn, router]);
   if (!member) return <Loading />;
   const saved = restore(read("onboarding", {}));
-  const name = saved.name.trim();
+  const name = (profile?.display_name ?? saved.name).trim();
   const last = (want: "companion" | "professional") => saved.want === want && <span className="mt-2 inline-block rounded-full border border-pop-ink px-3 py-1 text-sm font-bold">Your last choice</span>;
   return (
     <div className={`${page} lg:max-w-3xl`}>
@@ -47,7 +49,7 @@ export function Welcome() {
           <p className="mt-1">Friendly, non-clinical chat. Pick a mood and say hi. The first minute is free.</p>
           {last("companion")}
         </Link>
-        <Link href="/therapy/home" onClick={() => chooseWant("professional")} className={`${card} bg-pop-sky`}>
+        <Link href="/people" onClick={() => chooseWant("professional")} className={`${card} bg-pop-sky`}>
           <h2 className="text-xl font-bold">Explore professional counselling</h2>
           <p className="mt-1">Voice and video sessions with registered professionals.</p>
           {last("professional")}

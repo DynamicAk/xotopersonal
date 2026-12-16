@@ -2,6 +2,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from firebase_admin import firestore
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from firebase import db
 from routes.auth import current_user, require_roles
 from routes.professionals import approved, public_profile
+from routes.presence import professional_presence
 from sockets.manager import emit_to_user
 
 
@@ -27,8 +29,12 @@ class ChatRequest(BaseModel):
     professional_id: str = Field(min_length=1, max_length=128)
 
 
-class ChatDecision(BaseModel):
+class ChatRequestVersion(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    requested_at: str = Field(min_length=1, max_length=64)
+
+
+class ChatDecision(ChatRequestVersion):
     accept: bool
 
 
@@ -82,6 +88,15 @@ def _approved_professional(user_id: str, account: dict | None = None, profile: d
     )
 
 
+def _directory_presence(uid: str, profile: dict) -> str:
+    if any(c in uid for c in "/.#$[]"):
+        return "unknown"
+    try:
+        return professional_presence(uid, profile)
+    except HTTPException:
+        return "unknown"
+
+
 @router.get("/professionals")
 def list_chat_professionals(
     limit: int = Query(100, ge=1, le=100),
@@ -99,6 +114,7 @@ def list_chat_professionals(
     try:
         documents = list(query.limit(limit + 1).stream())
         items = []
+        online_candidates = []
         for document in documents[:limit]:
             profile = document.to_dict() or {}
             account = users.document(document.id).get().to_dict() or {}
@@ -129,6 +145,18 @@ def list_chat_professionals(
                     else "away",
                 }
             )
+            if profile.get("availability_status") == "available" and not profile.get("reservation"):
+                online_candidates.append((items[-1], profile))
+            else:
+                items[-1]["presence_status"] = _directory_presence(document.id, profile)
+        if online_candidates:
+            def resolve(candidate):
+                item, profile = candidate
+                return _directory_presence(item["id"], profile)
+
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                for (item, _), status in zip(online_candidates, executor.map(resolve, online_candidates)):
+                    item["presence_status"] = status
         return {
             "items": items,
             "next_cursor": documents[limit - 1].id if len(documents) > limit else None,
@@ -175,6 +203,7 @@ def get_chat_professional(professional_id: str, user=Depends(current_user)):
         "availability_status": profile.get("availability_status")
         if profile.get("availability_status") in {"available", "away"}
         else "away",
+        "presence_status": _directory_presence(professional_id, profile),
     }
 
 
@@ -245,7 +274,10 @@ async def request_chat(body: ChatRequest, user=Depends(require_roles("user"))):
             "updated_at": now,
         }
         if conversation_snapshot.exists:
-            transaction.update(conversation_ref, data)
+            data["created_at"] = existing.get("created_at") or now
+            transaction.update(conversation_ref, {**data, "ended_at": firestore.DELETE_FIELD,
+                                                  "ended_by": firestore.DELETE_FIELD,
+                                                  "responded_at": firestore.DELETE_FIELD})
         else:
             transaction.create(conversation_ref, data)
         return _project(data, conversation_id)
@@ -328,6 +360,42 @@ def list_chat_requests(user=Depends(require_roles("professional"))):
         raise HTTPException(503, "Could not load chat requests") from error
 
 
+@router.post("/conversations/{conversation_id}/end")
+async def end_chat(conversation_id: str, body: ChatRequestVersion, user=Depends(current_user)):
+    if not CONVERSATION_ID.fullmatch(conversation_id):
+        raise HTTPException(404, "Conversation not found")
+    ref = conversations.document(conversation_id)
+
+    @firestore.transactional
+    def end(transaction):
+        data = _require_participant(ref.get(transaction=transaction).to_dict(), user["uid"])
+        if body.requested_at != _iso(data.get("requested_at")):
+            raise HTTPException(409, "This chat request has changed. Reopen the chat and try again.")
+        if data.get("request_status") == "ended" and data.get("status") == "inactive":
+            return _project(data, conversation_id)
+        if data.get("status") != "active" or data.get("request_status") != "accepted":
+            raise HTTPException(409, "This chat is not open")
+        now = datetime.now(timezone.utc)
+        changes = {"status": "inactive", "request_status": "ended", "ended_by": user["uid"],
+                   "ended_at": now, "updated_at": now}
+        transaction.update(ref, changes)
+        return _project({**data, **changes}, conversation_id)
+
+    try:
+        conversation = end(db.transaction())
+    except GoogleAPICallError as error:
+        raise HTTPException(503, "Could not end the chat") from error
+
+    await _notify_chat_status(conversation)
+    return {"conversation": conversation}
+
+
+async def _notify_chat_status(conversation):
+    event = {field: conversation[field] for field in ("conversation_id", "status", "request_status", "requested_at")}
+    for uid in conversation["participants"]:
+        await emit_to_user(uid, "chat_status", event)
+
+
 @router.post("/conversations/{conversation_id}/respond")
 async def respond_to_chat_request(
     conversation_id: str,
@@ -357,7 +425,8 @@ async def respond_to_chat_request(
         data = snapshot.to_dict() or {}
         if data.get("professional_id") != user["uid"]:
             raise HTTPException(404, "Conversation not found")
-        if data.get("request_status") != "requested":
+        if (data.get("request_status") != "requested" or data.get("status") != "inactive"
+                or decision.requested_at != _iso(data.get("requested_at"))):
             raise HTTPException(409, "This chat request is no longer waiting")
         request_status = "accepted" if decision.accept else "declined"
         status = "active" if decision.accept else "inactive"
@@ -378,22 +447,5 @@ async def respond_to_chat_request(
     except GoogleAPICallError as error:
         raise HTTPException(503, "Could not update the chat request") from error
 
-    await emit_to_user(
-        conversation["user_id"],
-        "chat_status",
-        {
-            "conversation_id": conversation_id,
-            "status": conversation["status"],
-            "request_status": conversation["request_status"],
-        },
-    )
-    await emit_to_user(
-        user["uid"],
-        "chat_status",
-        {
-            "conversation_id": conversation_id,
-            "status": conversation["status"],
-            "request_status": conversation["request_status"],
-        },
-    )
+    await _notify_chat_status(conversation)
     return {"conversation": conversation}

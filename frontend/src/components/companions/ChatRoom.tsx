@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp } from "lucide-react";
+import { ArrowLeft, ArrowUp } from "lucide-react";
 import { AnimatePresence, useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
 import Image from "next/image";
@@ -450,6 +450,9 @@ export function ChatRoom({ c: initialCompanion }: { c: Companion }) {
           <m.div key="live" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 mx-auto flex w-full max-w-5xl flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-6 lg:p-6">
             <section aria-label={`Chat with ${chatPartnerName}`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-white/30 lg:rounded-3xl lg:bg-white">
               <header className="flex items-center gap-3 border-b border-border/70 px-4 py-3">
+                <Link href={isCompanionSession ? "/companion/chats" : "/friends"} className="flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-border px-2.5 text-sm font-bold hover:bg-muted">
+                  <ArrowLeft aria-hidden className="size-4" />Back
+                </Link>
                 <span className="relative size-10 overflow-hidden rounded-full bg-[var(--mood-soft)]"><Image src={portrait(c.id)} alt="" fill sizes="40px" /></span>
                 <div className="min-w-0 flex-1">
                   <h1 ref={focusHere} tabIndex={-1} className="font-bold outline-none!">{chatPartnerName}</h1>

@@ -2,15 +2,6 @@
 
 export const PRO_TITLES = ["Counselling psychologist", "Clinical psychologist", "Psychiatrist", "Psychotherapist", "Other"];
 
-/** Only some counsellors hold an RCI or medical council number; the rest belong to an association, so that is accepted too. */
-export const COUNCILS = [
-  { id: "rci", short: "RCI", label: "Rehabilitation Council of India (RCI)" },
-  { id: "nmc", short: "NMC", label: "National Medical Commission (NMC)" },
-  { id: "state", short: "State council", label: "A state medical or mental health council" },
-  { id: "other", short: "Association", label: "A professional association" },
-] as const;
-export type CouncilId = (typeof COUNCILS)[number]["id"];
-
 /**
  * What a professional helps with, in a professional's words. The first six are stored as the member-side concern ids
  * (see content/concerns.ts), so members who filter by "I can't sleep" find them. The rest are stored as written.
@@ -30,8 +21,6 @@ export const AREAS: { value: string; label: string }[] = [
   { value: "Self-esteem", label: "Self-esteem" },
   { value: "Life changes", label: "Life changes" },
 ];
-
-export const DOCUMENTS = ["Your registration certificate", "Your highest degree certificate", "A government photo ID"];
 
 /** The rejection reason is the admin's own note and may be internal. Show it only once the backend team confirms applicants may see it. */
 export const SHOW_REVIEW_REASON = false;
@@ -55,7 +44,7 @@ export const PRO_COPY = {
   credentials: ["Your qualifications", "Your degrees and training, most recent first."],
   areas: ["What do you help with?", "Pick up to 8. Clients search by these."],
   about: ["About you", "Plain words, in your own voice. This goes on your profile."],
-  documents: ["Your documents", "Keep these ready. The Xoto team will ask for them during review."],
+  documents: ["Your documents", "Attach your documents for review. A registration certificate is needed for approval."],
   send: ["Check and send", "Read it through once. You can change anything before you send."],
 } as const;
 

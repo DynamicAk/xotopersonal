@@ -17,6 +17,10 @@ MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 MAX_MESSAGE_LENGTH = 5000
 
 
+class ChatEnded(Exception):
+    pass
+
+
 def _socket_user(token):
     if not isinstance(token, str) or not token:
         raise HTTPException(401, "Firebase ID token required")
@@ -65,7 +69,7 @@ def register_chat_events(sio):
         }:
             return {"error": "Conversation not found"}
         if conversation.get("status") != "active" or conversation.get("request_status") != "accepted":
-            return {"error": "The chat is not active"}
+            return {"error": "The chat is not active", "request_status": conversation.get("request_status")}
         try:
             if not _approved_professional(conversation.get("professional_id", "")):
                 return {"error": "Professional is not eligible for chat"}
@@ -134,6 +138,8 @@ def register_chat_events(sio):
             }:
                 raise PermissionError("Conversation participant required")
             if conversation.get("status") != "active" or conversation.get("request_status") != "accepted":
+                if conversation.get("request_status") == "ended":
+                    raise ChatEnded
                 raise ValueError("The chat is not active")
             client_ref = db.collection("users").document(conversation.get("user_id", ""))
             professional_ref = db.collection("users").document(conversation.get("professional_id", ""))
@@ -176,6 +182,8 @@ def register_chat_events(sio):
 
         try:
             stored, created = persist(db.transaction())
+        except ChatEnded:
+            return {"error": "The chat has ended", "request_status": "ended"}
         except PermissionError as error:
             return {"error": str(error)}
         except ValueError as error:
@@ -205,7 +213,7 @@ def register_chat_events(sio):
         if not conversation or user["uid"] not in {
             conversation.get("user_id"),
             conversation.get("professional_id"),
-        }:
+        } or conversation.get("status") != "active" or conversation.get("request_status") != "accepted":
             return
         await sio.emit(
             event,

@@ -54,7 +54,7 @@ function Body({ again }: { again: boolean }) {
         <p className="text-muted-foreground">Use the account you already have. You keep it as a member. You can apply for one role at a time.</p>
       </div>
       <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0">
-        <Role href="/account/apply/professional" icon={BadgeCheck} title="Registered professional" text="Counsellors, psychologists and psychiatrists. Voice and video sessions." note="Six short screens. Have your registration number to hand." />
+        <Role href="/account/apply/professional" icon={BadgeCheck} title="Registered professional" text="Counsellors, psychologists and psychiatrists. Voice and video sessions." note="Six short screens. Have your registration certificate ready." />
         <Role href="/account/apply/companion" icon={MessageCircle} title="Companion" text="Friendly, non-clinical chat. Not therapy. No qualifications needed." note="Six short screens. Your real name is never shown." />
       </div>
       <Link href="/account" className={textLink}>Back to your account</Link>

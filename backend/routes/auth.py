@@ -3,9 +3,11 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from firebase_admin import auth, exceptions
 from firebase import app
 from db_utils.dql import get_document, query_documents
-from db_utils.dml import insert_document, SERVER_TIMESTAMP
+from db_utils.dml import insert_document, update_document, SERVER_TIMESTAMP
 from google.api_core.exceptions import AlreadyExists
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
+from typing import Annotated
+from urllib.parse import urlsplit
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 bearer = HTTPBearer(auto_error=False)
@@ -78,6 +80,19 @@ class ProfileInitialization(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def google_photo(claims):
+    picture = claims.get("picture")
+    if claims.get("firebase", {}).get("sign_in_provider") != "google.com" or not isinstance(picture, str):
+        return None
+    try:
+        url = urlsplit(picture)
+        if url.scheme == "https" and not url.username and url.hostname and url.hostname.endswith(".googleusercontent.com"):
+            return picture
+    except ValueError:
+        pass
+    return None
+
+
 @users_router.post("/me")
 def initialize_profile(body: ProfileInitialization | None = None, claims=Depends(verified_identity)):
     """Idempotently provision an ordinary account from verified Firebase identity."""
@@ -93,6 +108,8 @@ def initialize_profile(body: ProfileInitialization | None = None, claims=Depends
                     "email": claims["email"],
                     "phone": claims.get("phone_number"),
                     "display_name": claims.get("name") or "",
+                    "profile_completed": False,
+                    "google_photo_url": google_photo(claims),
                     "role": "user",
                     "account_status": "active",
                     "created_at": SERVER_TIMESTAMP,
@@ -110,4 +127,41 @@ def initialize_profile(body: ProfileInitialization | None = None, claims=Depends
     role = profile.get("role")
     if role not in {"user", "professional", "admin"} or claims.get("role", "user") != role:
         raise HTTPException(403, "Role claim mismatch")
-    return {"uid": uid, "role": role, "account_status": "active"}
+    return {"uid": uid, "role": role, "account_status": "active",
+            "profile_setup_required": role == "user" and profile.get("profile_completed") is False}
+
+
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    phone: Annotated[str, StringConstraints(pattern=r"^\+[1-9][0-9]{6,14}$")] | None = None
+    remove_google_photo: bool = False
+
+
+@users_router.get("/me")
+def get_profile(user=Depends(current_user)):
+    try:
+        profile = get_document("users", user["uid"])
+    except Exception:
+        raise HTTPException(503, "Account service unavailable")
+    if not profile:
+        raise HTTPException(403, "Active user profile required")
+    return {
+        **user,
+        **{field: profile.get(field) for field in ("display_name", "email", "phone", "photo_file_id", "google_photo_url")},
+        "profile_completed": profile.get("profile_completed") is True,
+    }
+
+
+@users_router.patch("/me")
+def update_profile(body: ProfileUpdate, user=Depends(require_roles("user"))):
+    changes = {"display_name": body.display_name, "profile_completed": True, "updated_at": SERVER_TIMESTAMP}
+    if "phone" in body.model_fields_set:
+        changes["phone"] = body.phone
+    if body.remove_google_photo:
+        changes["google_photo_url"] = None
+    try:
+        update_document("users", user["uid"], changes)
+    except Exception:
+        raise HTTPException(503, "Account service unavailable")
+    return get_profile(user)

@@ -11,6 +11,15 @@ export interface AuthMe {
   account_status: "active";
 }
 
+export interface UserProfile extends AuthMe {
+  display_name: string | null;
+  email: string | null;
+  phone: string | null;
+  photo_file_id: string | null;
+  google_photo_url: string | null;
+  profile_completed: boolean;
+}
+
 /** The parts of a professional_profiles document the app reads (GET /professionals/me returns the whole document). */
 export interface ProfessionalProfile extends PricingFields {
   professional_id: string;
@@ -29,6 +38,7 @@ export interface ProfessionalProfile extends PricingFields {
   additional_data?: Record<string, unknown>;
   applicant_type?: "therapist" | "companion";
   display_name?: string | null;
+  photo_file_id?: string | null;
   languages?: string[];
   registration_number?: string | null;
   review_reason?: string | null;
@@ -61,7 +71,7 @@ export interface ApplyBody {
   applicant_type?: "therapist" | "companion";
   display_name?: string;
   languages?: string[];
-  registration_number?: string | null; // required for a therapist, null for a companion
+  registration_number?: string | null; // optional legacy registration number
   additional_data?: { mood: string | null; prompts: { question: string; answer: string }[] }; // a companion's mood and at most two prompts
 }
 
@@ -166,7 +176,10 @@ export function createBackend(deps: Deps) {
   return {
     /** Whether there is a signed-in Firebase session. */
     hasToken: async () => (await deps.getToken()) !== null,
-    initializeUser: () => call("/users/me", { method: "POST" }) as Promise<AuthMe>,
+    initializeUser: () => call("/users/me", { method: "POST" }) as Promise<AuthMe & { profile_setup_required: boolean }>,
+    getUserProfile: () => call("/users/me") as Promise<UserProfile>,
+    saveUserProfile: (body: { display_name: string; phone?: string | null; remove_google_photo: boolean }) =>
+      call("/users/me", { method: "PATCH", body: JSON.stringify(body) }) as Promise<UserProfile>,
     getMe: () => call("/auth/me") as Promise<AuthMe>,
     storageStatus: () => call("/storage/status", { cache: "no-store" }) as Promise<StorageStatus>,
     requestStorageUpload: (body: { original_name: string; content_type: string; size_bytes: number; purpose: StoragePurpose }) =>
@@ -183,7 +196,7 @@ export function createBackend(deps: Deps) {
       return call(`/professionals?${query}`) as Promise<{ items: DirectoryProfile[]; next_cursor: string | null }>;
     },
     getDirectoryProfile: (id: string) => call(`/professionals/directory/${encodeURIComponent(id)}`) as Promise<DirectoryProfile>,
-    getPresence: (id: string) => call(`/presence/${encodeURIComponent(id)}`) as Promise<{ status: PresenceStatus }>,
+    getPresence: (id: string) => call(`/presence/${encodeURIComponent(id)}`, { cache: "no-store" }) as Promise<{ status: PresenceStatus; availability_status: "available" | "away" }>,
     createSession: (id: string, mode: CallMode) => call("/sessions", { method: "POST", body: JSON.stringify({ professional_id: id, session_type: mode }) }) as Promise<SessionResult>,
     getSession: (id: string) => call(`/sessions/${encodeURIComponent(id)}`) as Promise<LiveSession>,
     listSessions: (cursor?: string, requestedOnly = false) => {

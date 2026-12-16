@@ -22,7 +22,7 @@ function Who({ id, name, line }: { id: string; name: string; line: string }) {
 
 // Each screen is a still of our own product, built from the same data.
 const STEPS = [
-    { title: "Pick someone and send a request", text: "See their registration number and price first. Choose voice or video.", screen: (
+    { title: "Pick someone and send a request", text: "See their qualifications and price first. Choose voice or video.", screen: (
       <><Who id={pro.id} name={pro.name} line={pro.qualification} /><p className="flex justify-between rounded-2xl border border-border p-3 text-sm font-bold"><span>{pro.blockMinutes}-minute session</span><span>{rupees(pro.priceInr)}</span></p><p className={button}>Send request</p></>
     ) },
     { title: "Pay once they accept", text: "Nothing is charged for asking. Payment is by UPI.", screen: (

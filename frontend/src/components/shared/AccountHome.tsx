@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, BadgeCheck, CalendarClock, ChevronRight, CircleHelp, LifeBuoy, Lock, LogOut, type LucideIcon, MessageCircle, MessagesSquare, ReceiptText, ShieldCheck, Trash2, Wallet } from "lucide-react";
+import { Ban, BadgeCheck, CalendarClock, ChevronRight, CircleHelp, LifeBuoy, LogOut, Pencil, type LucideIcon, MessageCircle, MessagesSquare, ReceiptText, ShieldCheck, Trash2, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useReducer, useRef, useState } from "react";
@@ -10,14 +10,13 @@ import { Choice } from "@/components/onboarding/ui";
 import { useDoor } from "@/components/shared/RoleGate";
 import { cta, ghost, Loading, page, rupees, textLink } from "@/components/shared/ui";
 import { UPCOMING } from "@/components/therapy/Account";
-import { POLICY } from "@/content/policy";
+import { MemberAvatar, ProfileEditor, ProfileLoadError, useMemberProfile } from "@/components/shared/MemberProfile";
 import { useClient } from "@/hooks/useClient";
-import { clearDevice, initialOf, nameProblem, roleLabel, saveName, unblock } from "@/services/account";
+import { clearDevice, nameProblem, roleLabel, saveName, unblock } from "@/services/account";
 import { backend, type Door } from "@/services/backend";
-import { ProfilePhotoUpload } from "@/components/shared/FileUpload";
 import { balance, blockedIds, getCompanion, topUp } from "@/services/companions";
 import { saveAvailable } from "@/services/desk";
-import { whereTo } from "@/services/door";
+import { accountDestination } from "@/services/door";
 import { chooseWant, getApplication, restore, savedWant } from "@/services/onboarding";
 import { listSessions } from "@/services/sessions";
 import { read } from "@/services/storage";
@@ -208,7 +207,6 @@ function Device({ door }: { door: Door }) {
   return (
     <Group title="Privacy and data">
       <div className="space-y-3 rounded-2xl border border-border bg-card p-4">
-        <p className="flex gap-3 text-sm [overflow-wrap:anywhere]"><Lock aria-hidden className="mt-0.5 size-5 shrink-0" /><span className="min-w-0">{POLICY.privacy}</span></p>
         {!asking ? (
           <button type="button" className={`${ghost} lg:w-fit lg:px-8`} onClick={() => setAsking(true)}><Trash2 aria-hidden className="size-5" />Delete data on this device</button>
         ) : (
@@ -229,24 +227,29 @@ export function AccountHome() {
   const router = useRouter();
   const client = useClient();
   const [, bump] = useReducer((n: number) => n + 1, 0);
-  const [answered, setDoor] = useState<Door | null>(null);
+  const [account, setAccount] = useState<Awaited<ReturnType<typeof accountDestination>>>();
   const [failed, setFailed] = useState(false);
   const [stuck, setStuck] = useState(false);
   // What this browser already knows draws the page at its full height; the backend's answer wins when it arrives.
   const hint = useDoor();
   const [attempt, retry] = useReducer((n: number) => n + 1, 0);
-  const signedIn = client && !!getUser();
+  const user = client ? getUser() : null;
+  const signedIn = !!user;
+  const verified = account && account.uid === user?.uid ? account : undefined;
+  const door = verified?.door ?? (failed ? null : hint);
+  const professional = door === "therapist" || door === "companion" ? verified?.professional : null;
+  const { profile, failed: profileFailed, retry: retryProfile, update: updateProfile } = useMemberProfile(door === "member" ? user?.uid : undefined);
+  const [editing, setEditing] = useState(false);
+  const [profileSaved, setProfileSaved] = useState(false);
 
   useEffect(() => {
     if (!signedIn) return;
     let live = true;
-    whereTo().then((d) => live && setDoor(d), () => live && setFailed(true));
+    accountDestination().then((result) => live && setAccount(result), () => live && setFailed(true));
     return () => { live = false; };
-  }, [signedIn, attempt]);
+  }, [signedIn, user?.uid, attempt]);
 
   if (!client) return <Loading />;
-  const door = answered ?? (failed ? null : hint);
-  const user = getUser();
   if (!user) {
     return (
       <div className="mx-auto w-full max-w-xl flex-1 space-y-8 px-4 py-5">
@@ -259,21 +262,32 @@ export function AccountHome() {
       </div>
     );
   }
-  // The server gives no display name yet (/auth/me), so only the demo professional has one.
-  const name = door === "therapist" ? (user.phone === PRO_PHONE ? DEMO_PRO.name : "") : door === "companion" ? (getApplication()?.displayName ?? "") : restore(read("onboarding", {})).name;
+  const name = professional?.display_name
+    || (door === "therapist" ? (user.phone === PRO_PHONE ? DEMO_PRO.name : "")
+      : door === "companion" ? (getApplication()?.displayName ?? "")
+      : profile?.display_name ?? (!user.uid ? restore(read("onboarding", {})).name : ""));
   return (
-    <div className={`${page} lg:max-w-4xl lg:py-10`}>
+    <div className={`${page} sm:py-6 lg:max-w-4xl`}>
       <h1 className="text-2xl font-semibold">Account</h1>
-      <div className="gap-10 space-y-8 lg:grid lg:grid-cols-[16rem_minmax(0,1fr)] lg:space-y-0">
-        <div className="flex flex-wrap items-center gap-4 self-start lg:sticky lg:top-6 lg:flex-col lg:items-start">
-          <span aria-hidden className="display flex size-16 shrink-0 items-center justify-center rounded-full bg-pop-sun text-3xl font-extrabold text-pop-ink">{initialOf(name.replace(/^Dr\.\s*/, ""))}</span>
-          <div className="min-w-0 flex-[1_1_8rem] break-words">
-            <p className="text-lg font-bold">{name || "Your account"}</p>
-            <p className="text-sm text-muted-foreground tabular-nums">{user.email || (user.phone ? "+91 " + user.phone : "—")}</p>
-            {door && <p className="text-sm font-bold">{roleLabel(door)}</p>}
+      <div className="gap-6 space-y-5 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)] lg:space-y-0">
+        <div className="min-w-0 space-y-3 self-start rounded-2xl border border-border bg-card p-4 lg:sticky lg:top-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <MemberAvatar profile={professional ?? profile} name={name} />
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              <p className="text-lg font-bold">{name || "Your account"}</p>
+              <p className="text-sm text-muted-foreground tabular-nums">{profile?.email || user.email || (user.phone ? "+91 " + user.phone : "—")}</p>
+              {door && <p className="text-sm font-bold">{roleLabel(door)}</p>}
+            </div>
           </div>
+          {profile && !editing && (
+            <button type="button" className={ghost} onClick={() => { setProfileSaved(false); setEditing(true); }}>
+              <Pencil aria-hidden className="size-4" />{profile.profile_completed ? "Edit profile" : "Add profile"}
+            </button>
+          )}
+          {profileFailed && <ProfileLoadError retry={retryProfile} />}
+          {profileSaved && <p role="status" className="text-sm">Profile saved.</p>}
         </div>
-        <div className="space-y-8">
+        <div className="min-w-0 space-y-5">
           {failed && (
             <div role="alert" className="space-y-2 rounded-2xl border border-border bg-card p-4">
               <p className="font-bold">We couldn’t load your details.</p>
@@ -282,11 +296,15 @@ export function AccountHome() {
           )}
           {door === "member" && (
             <>
-              <ProfilePhotoUpload purpose="client_profile" />
+              {profile && editing && <Group title="Edit profile">
+                <ProfileEditor key={profile.uid} profile={profile} onChanged={updateProfile}
+                  onSaved={(saved) => { updateProfile(saved); setEditing(false); setProfileSaved(true); }}
+                  onCancel={() => setEditing(false)} />
+              </Group>}
               <Activity />
               <ApplyEntry />
               <LookingFor />
-              <NameField onSaved={bump} />
+              {!user.uid && <NameField onSaved={bump} />}
               <Blocked />
             </>
           )}

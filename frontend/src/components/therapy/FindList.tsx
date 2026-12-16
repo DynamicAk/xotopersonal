@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { FILTER_TABS, FilterSheet, type FilterTab } from "@/components/therapy/FilterSheet";
 import { ProfessionalRow } from "@/components/therapy/ProfessionalRow";
 import { Button } from "@/components/ui/button";
+import { useChatProfessionals } from "@/hooks/useChatProfessionals";
 import { useOnline } from "@/hooks/useOnline";
 import { demoAuth } from "@/services/firebase";
 import { filterProfessionals, listDirectoryProfessionals, listProfessionals, NO_FILTERS, type DirectoryProfessional } from "@/services/professionals";
@@ -21,6 +22,7 @@ export function FindList() {
   const [list, setList] = useState<(Professional | DirectoryProfessional)[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const { people } = useChatProfessionals(attempt, !demoAuth);
   // shortcut: filters reset when you leave the page; move them into the URL when profiles link back here.
   const [filters, setFilters] = useState(NO_FILTERS);
   const [sheet, setSheet] = useState<FilterTab>();
@@ -41,6 +43,7 @@ export function FindList() {
   }, [attempt]);
 
   const shown = list && filterProfessionals(list, filters);
+  const presenceById = new Map(people.map((person) => [person.id, person.presence_status]));
 
   return (
     <>
@@ -118,7 +121,7 @@ export function FindList() {
                 <AnimatePresence mode="popLayout" initial={false}>
                   {shown.map((p) => (
                     <m.li key={p.id} layout="position" initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.15 } }}>
-                      <ProfessionalRow p={p} />
+                      <ProfessionalRow p={p} presence={demoAuth ? undefined : presenceById.get(p.id) ?? "unknown"} />
                     </m.li>
                   ))}
                 </AnimatePresence>

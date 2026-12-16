@@ -8,7 +8,6 @@ import { AboutStep, CompanionFacts, Done, NameStep, Preview, PromptsStep, Topics
 import { HowStep, LanguageStep, Matches, MindStep } from "@/components/onboarding/TalkSteps";
 import { cta, ghost, Loading, rupees } from "@/components/shared/ui";
 import { LoginForm } from "@/components/therapy/LoginForm";
-import { POLICY } from "@/content/policy";
 import { useClient } from "@/hooks/useClient";
 import { blink } from "@/lib/eyes";
 import { ApiError, backend, type Door } from "@/services/backend";
@@ -50,7 +49,7 @@ function Facts() {
   const price = demoAuth ? `Sessions from ${rupees(Math.min(...PROFESSIONALS.map((p) => p.priceInr)))}.` : "See the rates listed on each profile.";
   return (
     <dl className="space-y-1.5 rounded-2xl bg-muted p-4 text-sm">
-      {[["Price", price], ["Cancellation", POLICY.cancellation], ["Privacy", POLICY.privacy]].map(([k, v]) => <div key={k}><dt className="inline font-bold">{k}: </dt><dd className="inline">{v}</dd></div>)}
+      <div><dt className="inline font-bold">Price </dt><dd className="inline">{price}</dd></div>
     </dl>
   );
 }
@@ -105,7 +104,13 @@ function Router({ fixed }: { fixed?: Path }) {
 
   const url = (s: Step) => `${fixed ? "/therapy/match?" : "/start?"}step=${s}`;
   // Each kind of account has one home. Someone who chose "companion" and has not applied yet starts the questions instead.
-  const destination = (door: Door) => (!signin && door === "member" && companion ? (demoAuth ? url("name") : "/account/apply/companion") : homeFor(door, next));
+  const destination = (door: Door) => {
+    if (door !== "member") return homeFor(door, next);
+    if (!signin && companion) return demoAuth ? url("name") : "/account/apply/companion";
+    if (!signin && draft.pro && !demoAuth) return "/account/apply/professional";
+    if (getUser()?.profileSetupRequired && !/^\/account\/apply(?:\/|$)/.test(next ?? "")) return "/welcome";
+    return homeFor(door, next);
+  };
   // The selected route requires the backend's approved therapist profile.
   const signedIn = async () => {
     setDeciding(true);
@@ -120,7 +125,11 @@ function Router({ fixed }: { fixed?: Path }) {
       return;
     }
     if (signin) {
-      router.replace(homeFor(door, next));
+      router.replace(destination(door));
+      return;
+    }
+    if (door === "member" && getUser()?.profileSetupRequired && !companion && !draft.pro) {
+      router.replace("/welcome");
       return;
     }
     // The backend already holds this application (maybe from another device), so this browser must not send them back through the questions.
@@ -154,7 +163,7 @@ function Router({ fixed }: { fixed?: Path }) {
     if (!signin && wanted && wanted !== step) router.replace(url(step), { scroll: false });
   });
   // An existing session can skip direct sign-in without confirming age first.
-  const arrived = !deciding && (signin ? !!user : ready && !denied && user?.role === "pro");
+  const arrived = !deciding && (signin ? !!user : ready && !denied && (user?.role === "pro" || user?.profileSetupRequired && !fixed));
   useEffect(() => {
     if (!arrived) return;
     let live = true;

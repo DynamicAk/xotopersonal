@@ -5,7 +5,7 @@ import type { Door } from "./backend.ts";
 export type World = "member" | "pro" | "companion";
 
 // A call, signing up and the admin panel stand on their own.
-const BARE = /^\/(therapy\/voice\/|therapy\/session\/[^/]+$|therapy\/pro\/session\/|welcome$|account\/apply(\/|$)|admin(\/|$))/;
+const BARE = /^\/(therapy\/voice\/|therapy\/session\/[^/]+$|therapy\/pro\/session\/|welcome$|profile\/setup$|account\/apply(\/|$)|admin(\/|$))/;
 
 // First match wins. A chat is "Friends" to the member who asked and "Chats" to the companion who answers.
 const CURRENT: Record<World, [string, RegExp][]> = {

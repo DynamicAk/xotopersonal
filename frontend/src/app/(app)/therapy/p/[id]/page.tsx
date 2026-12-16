@@ -4,7 +4,6 @@ import { notFound } from "next/navigation";
 import { ReportButton } from "@/components/shared/ReportButton";
 import { Avatar, card, cta, page, rupees, textLink } from "@/components/shared/ui";
 import { CONCERNS } from "@/content/concerns";
-import { POLICY } from "@/content/policy";
 import { getProfessional } from "@/services/professionals";
 import { demoAuth } from "@/services/firebase";
 import { RequireSignIn } from "@/components/shared/RequireSignIn";
@@ -46,9 +45,6 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
         <section className={`${card} space-y-2 text-sm`}>
           <h2 className="text-lg font-semibold">Price and terms</h2>
           <p className="font-bold">{rupees(p.priceInr)} for a {p.blockMinutes}-minute session, paid after the request is accepted.</p>
-          <p>{POLICY.cancellation}</p>
-          <p>{POLICY.privacy}</p>
-          <p>{POLICY.therapyConduct}</p>
           <ReportButton subject={p.name} />
         </section>
       </div>

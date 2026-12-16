@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Plus, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -10,11 +10,11 @@ import { ApplicationFiles, useApplicationFiles } from "@/components/apply/Applic
 import { Frame } from "@/components/onboarding/Frame";
 import { Chip, toggle } from "@/components/onboarding/ui";
 import { ghost, Offline, textLink } from "@/components/shared/ui";
-import { AREAS, COUNCILS, DOCUMENTS, PRO_COPY, PRO_TITLES } from "@/content/apply";
+import { AREAS, PRO_COPY, PRO_TITLES } from "@/content/apply";
 import { LANGUAGES } from "@/content/onboarding";
 import { useOnline } from "@/hooks/useOnline";
 import { blink } from "@/lib/eyes";
-import { AREAS_MAX, BIO_MAX, BIO_MIN, buildProfessionalApplication, chars, draftKey, firstProblem, NAME_MAX, PRO_STEPS, type ProDraft, type ProStep, proStepProblem, QUALIFICATION_MAX, QUALIFICATIONS_MAX, REGISTRATION_MAX, resolveProStep, restorePro, TITLE_MAX } from "@/services/application";
+import { AREAS_MAX, BIO_MAX, BIO_MIN, buildProfessionalApplication, chars, draftKey, firstProblem, NAME_MAX, PRO_STEPS, type ProDraft, type ProStep, proStepProblem, QUALIFICATION_MAX, QUALIFICATIONS_MAX, resolveProStep, restorePro, TITLE_MAX } from "@/services/application";
 import { ApiError, backend } from "@/services/backend";
 import { read, write } from "@/services/storage";
 
@@ -30,7 +30,7 @@ function Practice({ draft, update }: StepProps) {
       <label className="block space-y-2">
         <span className={label}>Full name</span>
         <input className={`${field} h-13`} autoComplete="name" maxLength={NAME_MAX} value={draft.name} onChange={(e) => update({ name: e.target.value })} aria-describedby="name-hint" />
-        <span id="name-hint" className={hint}>Clients see this name. Write it as it appears on your registration.</span>
+        <span id="name-hint" className={hint}>Clients see this name after approval.</span>
       </label>
       <label className="block space-y-2">
         <span className={label}>Professional title</span>
@@ -71,18 +71,6 @@ function Credentials({ draft, update }: StepProps) {
         ))}
         <button type="button" className={`${ghost} lg:w-fit lg:px-8`} disabled={rows.length >= QUALIFICATIONS_MAX || !rows[rows.length - 1].trim()} onClick={() => update({ qualifications: [...rows, ""] })}><Plus aria-hidden className="size-5" />Add another</button>
       </fieldset>
-      <label className="block space-y-2">
-        <span className={label}>Registered with</span>
-        <select className={`${field} h-13`} value={draft.council} onChange={(e) => update({ council: e.target.value as ProDraft["council"] })} aria-describedby="council-hint">
-          <option value="">Choose one</option>
-          {COUNCILS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-        </select>
-        <span id="council-hint" className={hint}>Not every counsellor has an RCI or council number. If you belong to a professional association, choose it and use your membership number.</span>
-      </label>
-      <label className="block space-y-2">
-        <span className={label}>Registration or membership number</span>
-        <input className={`${field} h-13`} autoCapitalize="characters" autoComplete="off" maxLength={REGISTRATION_MAX} value={draft.registration} onChange={(e) => update({ registration: e.target.value })} />
-      </label>
     </div>
   );
 }
@@ -122,26 +110,13 @@ function About({ draft, update }: StepProps) {
   );
 }
 
-function Documents({ files }: { files: ReturnType<typeof useApplicationFiles> }) {
-  return (
-    <div className="space-y-4">
-      <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
-        {DOCUMENTS.map((d) => <li key={d} className="flex min-h-14 items-center gap-3 px-4 py-3 font-bold"><FileText aria-hidden className="size-5 shrink-0" />{d}</li>)}
-      </ul>
-      <ApplicationFiles files={files} showOptionalNote />
-    </div>
-  );
-}
-
 function Send({ draft, update, edit }: StepProps & { edit: (s: ProStep) => string }) {
   const title = (draft.title === "Other" ? draft.titleOther : draft.title).trim();
-  const council = COUNCILS.find((c) => c.id === draft.council)?.short ?? "";
   const rows: [string, string, ProStep][] = [
     ["Name", draft.name.trim(), "practice"],
     ["Title", title, "practice"],
     ["Experience", `${draft.years} ${draft.years === "1" ? "year" : "years"}`, "practice"],
     ["Qualifications", draft.qualifications.map((q) => q.trim()).filter(Boolean).join("; "), "credentials"],
-    ["Registration", `${council} ${draft.registration.trim()}`, "credentials"],
     ["Areas", draft.areas.map((v) => AREAS.find((a) => a.value === v)?.label ?? v).join(", "), "areas"],
     ["Languages", draft.languages.join(", "), "about"],
     ["Bio", draft.bio.trim(), "about"],
@@ -179,7 +154,8 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
   const behind = useRef(0);
 
   const wanted = params.get("step") ?? "";
-  const step = resolveProStep(wanted, draft);
+  const resolved = resolveProStep(wanted, draft);
+  const step = resolved === "send" && !files.attached.registration ? "documents" : resolved;
   const index = PRO_STEPS.indexOf(step);
   const url = (s: ProStep) => `/account/apply/professional?step=${s}`;
 
@@ -202,6 +178,7 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
 
   async function send() {
     if (busy.current || files.busy) return;
+    if (!files.attached.registration) { router.replace(url("documents")); return; }
     const bad = firstProblem(draft);
     if (bad) { router.replace(url(bad.step)); return; }
     busy.current = true;
@@ -224,7 +201,10 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
     router.replace("/account/apply");
   }
 
-  const why = files.busy ? "Wait for the file operation to finish." : step === "send" && !online ? "You’re offline. Reconnect to send." : proStepProblem(step, draft);
+  const why = files.busy ? "Wait for the file operation to finish."
+    : step === "documents" && !files.attached.registration ? "Upload your registration certificate to continue."
+    : step === "send" && !online ? "You’re offline. Reconnect to send."
+    : proStepProblem(step, draft);
   const [title, guide] = PRO_COPY[step];
   const next = PRO_STEPS[index + 1];
   const props = { draft, update };
@@ -244,7 +224,7 @@ function Form({ uid, reapply }: { uid: string; reapply: boolean }) {
       {step === "credentials" && <Credentials {...props} />}
       {step === "areas" && <Areas {...props} />}
       {step === "about" && <About {...props} />}
-      {step === "documents" && <Documents files={files} />}
+      {step === "documents" && <ApplicationFiles files={files} professional />}
       {step === "send" && <Send {...props} edit={(s) => url(s)} />}
       {problem && <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>}
     </Frame>

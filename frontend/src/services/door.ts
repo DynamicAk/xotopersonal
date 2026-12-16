@@ -1,4 +1,4 @@
-import { backend, type Door, doorFor } from "./backend.ts";
+import { backend, type Door, doorFor, type ProfessionalProfile } from "./backend.ts";
 import { getApplication, memberLanding } from "./onboarding.ts";
 import { demoAuth } from "./firebase.ts";
 import { getUser, syncVerifiedDoor } from "./user.ts";
@@ -8,17 +8,21 @@ export const demoDoor = (role: string | undefined, applied: boolean): Door =>
   role === "pro" ? "therapist" : role === "companion" || applied ? "companion" : "member";
 
 /** Which home this account belongs to. With a signed-in session the backend decides; in the demo the number and the saved application do. */
-export async function whereTo(): Promise<Door> {
+export async function accountDestination(): Promise<{ uid?: string; door: Door; professional: ProfessionalProfile | null }> {
   if (await backend.hasToken()) {
     const me = await backend.getMe();
     const profile = me.role === "professional" ? await backend.getMyProfile() : null;
     if (getUser()?.uid !== me.uid) throw new Error("Your sign-in changed. Try again.");
     const door = doorFor(me, profile);
     syncVerifiedDoor(me.uid, door);
-    return door;
+    return { uid: me.uid, door, professional: profile };
   }
   if (!demoAuth) throw new Error("Sign in to continue.");
-  return demoDoor(getUser()?.role, !!getApplication());
+  return { door: demoDoor(getUser()?.role, !!getApplication()), professional: null };
+}
+
+export async function whereTo(): Promise<Door> {
+  return (await accountDestination()).door;
 }
 
 const THERAPIST_PAGES = /^\/(therapy\/pro|account|support)([/?#]|$)/;

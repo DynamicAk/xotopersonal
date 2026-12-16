@@ -177,6 +177,19 @@ test("profile initialization sends only the Firebase bearer token", async () => 
   assert.match(new Headers(calls[0].init.headers).get("Authorization") ?? "", /^Bearer /);
 });
 
+test("member profile editing uses the authenticated self endpoint", async () => {
+  const profile = { ...me("user"), display_name: "Sam", phone: null, profile_completed: true };
+  const { api, calls } = stub(200, profile);
+  assert.deepEqual(await api.getUserProfile(), profile);
+  assert.equal(calls[0].url, "http://api.test/users/me");
+  const changes = { display_name: "Sam", phone: null, remove_google_photo: true };
+  assert.deepEqual(await api.saveUserProfile(changes), profile);
+  assert.equal(calls[1].url, calls[0].url);
+  assert.equal(calls[1].init.method, "PATCH");
+  assert.deepEqual(JSON.parse(String(calls[1].init.body)), changes);
+  assert.match(new Headers(calls[1].init.headers).get("Authorization") ?? "", /^Bearer /);
+});
+
 test("the status line follows the backend's approval, not a local guess", () => {
   assert.match(statusLine(profile({ approval_status: "pending", verification_status: "pending" })), /in review/);
   assert.match(statusLine(profile({})), /approved/);

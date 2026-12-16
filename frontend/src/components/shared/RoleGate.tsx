@@ -38,10 +38,18 @@ function WrongDoor({ door, title, apply = false, children }: { door: Door; title
 
 /** Keeps companions and professionals off the pages made for members. The page renders as usual until we know. */
 export function MemberOnly({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const path = usePathname();
   const door = useDoor();
   const error = authError();
+  const setupRequired = door === "member" && getUser()?.profileSetupRequired && path !== "/profile/setup" && path !== "/support";
+  useEffect(() => {
+    if (!setupRequired) return;
+    const query = /^\/account\/apply(?:\/|$)/.test(path) ? `?next=${encodeURIComponent(path)}` : "";
+    router.replace(`/profile/setup${query}`);
+  }, [path, router, setupRequired]);
   if (error) return <AccountStatus message={error} />;
+  if (setupRequired) return <Loading label="Opening profile setup" />;
   if (!door || !blockedFor(path, door)) return children;
   return (
     <main className="flex flex-1 flex-col">

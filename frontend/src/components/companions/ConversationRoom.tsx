@@ -1,11 +1,13 @@
 "use client";
 
 import { ArrowLeft, ArrowUp, X } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Avatar, Loading, page } from "@/components/shared/ui";
+import { Avatar, Loading, page, textLink } from "@/components/shared/ui";
 import { useClient } from "@/hooks/useClient";
 import {
   connectChat,
+  endChatConversation,
   getChatConversation,
   type BackendChatMessage,
   type ChatConnection,
@@ -48,6 +50,7 @@ export function ConversationRoom({
   const [liveStatus, setStatus] = useState("Connecting");
   const [ended, setEnded] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [ending, setEnding] = useState(false);
   // An ended chat reads as ended whatever the socket reports afterwards (closing it fires "Reconnecting").
   const status = ended ? ENDED : liveStatus;
   const endButton = useRef<HTMLButtonElement>(null);
@@ -70,6 +73,7 @@ export function ConversationRoom({
           return;
         }
         setConversation(result);
+        if (result.request_status === "ended") setEnded(true);
         if (result.request_status !== "accepted") setStatus(roomStatus(result.request_status) ?? "Connecting");
         setProblem("");
       })
@@ -80,7 +84,7 @@ export function ConversationRoom({
   }, [client, conversationId, userId]);
 
   useEffect(() => {
-    if (!conversation || !userId) return;
+    if (!conversation || !userId || ended) return;
     let active = true;
     // Their "stopped typing" can be lost (closed tab, dropped network), so the dots also time out.
     let peerTimer: number | undefined;
@@ -104,8 +108,14 @@ export function ConversationRoom({
         if (!active) return;
         const label = roomStatus(nextStatus);
         if (!label) return;
-        waiting = nextStatus === "requested" || nextStatus === "declined";
+        waiting = nextStatus === "requested" || nextStatus === "declined" || nextStatus === "ended";
         setStatus(label);
+        if (nextStatus === "ended") {
+          setEnded(true);
+          setPeerTyping(false);
+          setConfirming(false);
+          setProblem("");
+        }
         if (nextStatus === "active") setProblem("");
       },
       onTyping(isTyping) {
@@ -117,7 +127,7 @@ export function ConversationRoom({
       onError(error) {
         if (active && !(waiting && error.message === "The chat is not active")) setProblem(error.message);
       },
-    });
+    }, conversation.requested_at);
     const signal = typingSignal(chat.startTyping, chat.stopTyping);
     typing.current = signal;
     connection.current = chat;
@@ -128,7 +138,7 @@ export function ConversationRoom({
       chat.close();
       if (connection.current === chat) connection.current = null;
     };
-  }, [conversation, conversationId, userId]);
+  }, [conversation, conversationId, ended, userId]);
 
   useEffect(() => {
     if (confirming) keepButton.current?.focus();
@@ -160,7 +170,7 @@ export function ConversationRoom({
 
   function submitMessage() {
     const text = draft.trim();
-    if (!text || !userId) return;
+    if (!text || !userId || ended || ending || status !== CHAT_OPEN) return;
     typing.current?.end();
     setDraft("");
     keepDraft(userId, conversationId, "");
@@ -196,39 +206,44 @@ export function ConversationRoom({
     : "Chat";
 
   const statusText = peerTyping ? "Typing…" : status;
+  const door = getUser()?.door;
+  const chatList = door === "therapist" ? "/therapy/pro" : door === "companion" ? "/companion/chats" : "/friends/chats";
+  const backClass = "flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-border px-2.5 text-xs font-bold hover:bg-muted";
+  const backLabel = <><ArrowLeft aria-hidden className="size-4" />Back</>;
 
   const keepChatting = () => {
+    if (ending) return;
     setConfirming(false);
     endButton.current?.focus();
   };
 
-  // shortcut: the backend has no close route yet, so this ends the chat in this tab only and a reload reopens it. Call the route here once it exists.
-  const endChat = () => {
-    typing.current?.end();
-    connection.current?.close();
-    setPeerTyping(false);
-    setConfirming(false);
-    setEnded(true);
-    list.current?.focus();
+  const endChat = async () => {
+    if (!conversation || ending || ended) return;
+    setEnding(true);
+    setProblem("");
+    try {
+      await endChatConversation(conversationId, conversation.requested_at);
+      setPeerTyping(false);
+      setConfirming(false);
+      setEnded(true);
+      list.current?.focus();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "Could not end the chat. Try again.");
+    } finally {
+      setEnding(false);
+    }
   };
 
   const content = (
     <>
-      <header className="flex shrink-0 items-center gap-3 border-b border-border bg-card px-4 py-3">
-        {onBack && (
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back to requests"
-            className="flex size-11 shrink-0 items-center justify-center rounded-full border border-border hover:bg-muted md:hidden"
-          >
-            <ArrowLeft aria-hidden className="size-4" />
-          </button>
-        )}
+      <header className="flex shrink-0 items-center gap-2 border-b border-border bg-card px-3 py-3 sm:gap-3 sm:px-4">
+        {onBack
+          ? <button type="button" className={backClass} onClick={onBack}>{backLabel}</button>
+          : <Link href={chatList} className={backClass}>{backLabel}</Link>}
         <Avatar
           id={(conversation && (userId === conversation.user_id ? conversation.professional_id : conversation.user_id)) || ""}
           name={peerName}
-          className="size-11"
+          className="size-9 shrink-0 sm:size-11"
         />
         <div className="min-w-0 flex-1">
           <h2 className="line-clamp-2 text-base font-semibold leading-tight wrap-anywhere">{peerName}</h2>
@@ -244,9 +259,9 @@ export function ConversationRoom({
             onClick={() => setConfirming(true)}
             aria-expanded={confirming}
             aria-controls="end-chat"
-            className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-pop-ink px-4 text-sm font-bold text-pop-ink hover:bg-muted active:scale-[0.97] motion-safe:transition-[background-color,scale] motion-safe:duration-150 motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)]"
+            className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-pop-ink px-2.5 text-xs font-bold text-pop-ink hover:bg-muted sm:px-4 sm:text-sm"
           >
-            <X aria-hidden className="size-4" strokeWidth={2.5} />
+            <X aria-hidden className="hidden size-4 sm:block" strokeWidth={2.5} />
             End chat
           </button>
         )}
@@ -259,11 +274,12 @@ export function ConversationRoom({
           onKeyDown={(event) => event.key === "Escape" && keepChatting()}
           className="flex shrink-0 flex-col gap-3 border-b border-border bg-muted px-4 py-3 sm:flex-row sm:items-center sm:justify-between motion-safe:transition-[opacity,translate] motion-safe:duration-200 motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] starting:-translate-y-1 starting:opacity-0"
         >
-          <p className="text-sm font-bold text-balance">End this chat? You won’t be able to send more messages in it.</p>
+          <p className="text-sm font-bold text-balance">End this chat for both people? The member will need to send a new request.</p>
           <div className="flex shrink-0 gap-2">
             <button
               ref={keepButton}
               type="button"
+              disabled={ending}
               onClick={keepChatting}
               className="min-h-11 flex-1 rounded-full border border-input bg-background px-5 text-sm font-bold hover:bg-card active:scale-[0.97] motion-safe:transition-[background-color,scale] motion-safe:duration-150 sm:flex-none"
             >
@@ -271,15 +287,23 @@ export function ConversationRoom({
             </button>
             <button
               type="button"
-              onClick={endChat}
+              disabled={ending}
+              onClick={() => void endChat()}
               className="min-h-11 flex-1 rounded-full bg-primary px-5 text-sm font-bold text-primary-foreground hover:bg-primary/90 active:scale-[0.97] motion-safe:transition-[background-color,scale] motion-safe:duration-150 sm:flex-none"
             >
-              End chat
+              {ending ? "Ending…" : "End chat"}
             </button>
           </div>
         </div>
       )}
       {problem && <p role="alert" className="shrink-0 bg-destructive/10 px-4 py-2 text-sm font-bold text-destructive">{problem}</p>}
+      {ended && conversation && (
+        <div className="shrink-0 border-b border-border bg-muted px-4 py-2 text-sm">
+          {userId === conversation.user_id
+            ? <Link className={textLink} href={`/friends/chat/${encodeURIComponent(conversation.professional_id)}`}>Request a new chat</Link>
+            : <p>The member can send a new request to chat again.</p>}
+        </div>
+      )}
       <ol
         ref={list}
         tabIndex={0}

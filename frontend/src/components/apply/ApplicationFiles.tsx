@@ -35,13 +35,24 @@ export function useApplicationFiles(draftKey: string) {
   return { attached, change, setBusy, clear, ids, busy: working.length > 0 };
 }
 
-export function ApplicationFiles({ files, showOptionalNote = false }: { files: ReturnType<typeof useApplicationFiles>; showOptionalNote?: boolean }) {
+const professionalLabels: Record<Purpose, string> = {
+  registration: "Registration certificate",
+  certificate: "Highest degree certificate (optional)",
+  verification: "Government photo ID (optional)",
+};
+
+export function ApplicationFiles({ files, professional = false }: { files: ReturnType<typeof useApplicationFiles>; professional?: boolean }) {
   const status = useStorageStatus();
-  if (!status) return showOptionalNote && status === null ? <p className="rounded-2xl bg-muted p-4 text-sm">You can submit your application without documents.</p> : null;
-  return <div className="space-y-4">
-    {slots.map(([purpose, label]) => (
-      <FileUpload key={purpose} label={label} purpose={purpose} status={status} fileId={files.attached[purpose]}
-        onChange={(id) => files.change(purpose, id)} onBusy={(busy) => files.setBusy(purpose, busy)} />
-    ))}
-  </div>;
+  if (!status) return professional && status === null ? <p className="rounded-2xl bg-muted p-4 text-sm">Document uploads are unavailable. Try refreshing this step.</p> : null;
+  const rows = professional ? [...slots].reverse() : slots;
+  return <fieldset className="min-w-0 space-y-3">
+    <legend className="sr-only">Supporting documents</legend>
+    <p className="text-sm text-muted-foreground">PDF, JPEG or PNG, up to {status.max_document_bytes / 1024 ** 2} MB per file.</p>
+    <div className="divide-y divide-border rounded-2xl border border-border bg-card">
+      {rows.map(([purpose, label]) => (
+        <FileUpload key={purpose} label={professional ? professionalLabels[purpose] : label} purpose={purpose} status={status} fileId={files.attached[purpose]}
+          onChange={(id) => files.change(purpose, id)} onBusy={(busy) => files.setBusy(purpose, busy)} />
+      ))}
+    </div>
+  </fieldset>;
 }

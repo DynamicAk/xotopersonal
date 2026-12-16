@@ -64,7 +64,7 @@ export function startsGroup(previous: RoomMessage | undefined, message: RoomMess
 /** "Open", not "active": all we know is that the request was accepted, not that anyone is on the screen. */
 export const CHAT_OPEN = "Chat open";
 
-const ROOM_STATUS: Record<string, string> = { active: CHAT_OPEN, accepted: "Joining chat", requested: "Waiting for them to accept", declined: "Declined" };
+const ROOM_STATUS: Record<string, string> = { active: CHAT_OPEN, accepted: "Joining chat", requested: "Waiting for them to accept", declined: "Declined", ended: "Chat ended" };
 
 /** The header line for a request or chat state; null for one that adds nothing ("inactive" trails a decline). */
 export const roomStatus = (state: string): string | null => ROOM_STATUS[state] ?? null;

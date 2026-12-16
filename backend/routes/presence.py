@@ -9,6 +9,22 @@ from routes.professionals import approved, ProfileUpdate, update_profile
 
 router = APIRouter(prefix="/presence", tags=["Presence"])
 
+
+def professional_presence(uid: str, profile: dict) -> str:
+    if profile.get("reservation"):
+        return "busy"
+    if profile.get("availability_status") != "available":
+        return "away"
+    url = os.getenv("FIREBASE_DATABASE_URL")
+    if not url:
+        raise HTTPException(503, "Realtime Database URL not configured")
+    try:
+        connections = rtdb.reference(f"presence/{uid}/connections", app=app, url=url).get()
+    except Exception:
+        raise HTTPException(503, "Presence service unavailable") from None
+    return "online" if connections else "offline"
+
+
 @router.get("/{uid}")
 def get_presence(uid: str, user=Depends(current_user)):
     if not uid or any(c in uid for c in "/.#$[]"):
@@ -19,24 +35,11 @@ def get_presence(uid: str, user=Depends(current_user)):
     account = db.collection("users").document(uid).get().to_dict() or {}
     if not profile or not approved(profile) or account.get("account_status") != "active" or account.get("role") != "professional":
         raise HTTPException(404, "Professional not found")
-    url = os.getenv("FIREBASE_DATABASE_URL")
-    if not url:
-        raise HTTPException(503, "Realtime Database URL not configured")
-    try:
-        data = rtdb.reference(f"presence/{uid}", app=app, url=url).get() or {}
-    except Exception:
-        raise HTTPException(503, "Presence service unavailable")
-    reservation = profile.get("reservation") or {}
-    # Fail closed: any outstanding server reservation blocks availability
-    if reservation:
-        status = "busy"
-    elif not data.get("connections"):
-        status = "offline"
-    elif profile.get("availability_status") != "available":
-        status = "away"
-    else:
-        status = "online"
-    return {"professional_id": uid, "status": status}
+    return {
+        "professional_id": uid,
+        "status": professional_presence(uid, profile),
+        "availability_status": "available" if profile.get("availability_status") == "available" else "away",
+    }
 
 
 class PresenceUpdate(BaseModel):

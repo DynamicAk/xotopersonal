@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar, card, cta, ghost, Loading, Offline, page, rupees, textLink } from "@/components/shared/ui";
 import { SlideCommit } from "@/components/ui/slide-commit";
-import { POLICY } from "@/content/policy";
 import { useClient } from "@/hooks/useClient";
 import { useNow } from "@/hooks/useNow";
 import { useOnline } from "@/hooks/useOnline";
@@ -100,8 +99,6 @@ function Flow({ pro }: { pro: Professional }) {
           <dl className={`${card} space-y-2 text-sm`}>
             <div className="flex justify-between font-bold"><dt>{pro.blockMinutes}-minute {mode} session</dt><dd>{rupees(pro.priceInr)}</dd></div>
             <div><dt className="sr-only">When you pay</dt><dd>You pay only after your request is accepted.</dd></div>
-            <div><dt className="font-bold">Cancellation</dt><dd>{POLICY.cancellation}</dd></div>
-            <div><dt className="font-bold">Privacy</dt><dd>{POLICY.privacy}</dd></div>
           </dl>
           {signedIn ? (
             <button type="button" className={cta} disabled={!online} onClick={request}>Send request</button>

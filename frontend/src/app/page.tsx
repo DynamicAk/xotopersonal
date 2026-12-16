@@ -12,7 +12,6 @@ import { PersonCard } from "@/components/landing/PersonCard";
 import { CrisisLink } from "@/components/shared/CrisisLink";
 import { WorldLink } from "@/components/shared/WorldLink";
 import { rupees } from "@/components/shared/ui";
-import { POLICY } from "@/content/policy";
 import { Wordmark } from "@/components/shared/Wordmark";
 import { COMPANIONS } from "@/services/companions";
 import { PROFESSIONALS } from "@/services/professionals";
@@ -54,8 +53,6 @@ const FAQ = [
   ["I’m not sure who I need.", "Answer a few short questions and we’ll suggest professionals. You can also browse everyone first."],
   ["When do I pay for a session?", "Only after the professional accepts your request."],
   ["How does companion billing work?", "The first minute is free. After that you pay per minute from your wallet, and you can end the chat any time. A swipe never costs anything."],
-  ["Can I cancel?", POLICY.cancellation],
-  ["Is it private?", POLICY.privacy],
 ];
 
 export default function Landing() {

@@ -47,8 +47,9 @@ export function ProChatWorkspace() {
   const online = useOnline();
   const [tab, setTab] = useState<LeftTab>("chats");
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const backFromChat = usePhoneBack(!!selectedId, () => setSelectedId(null));
+  const [selectedChat, setSelectedChat] = useState<Pick<ChatConversation, "id" | "requested_at"> | null>(null);
+  const selectedId = selectedChat?.id;
+  const backFromChat = usePhoneBack(!!selectedId, () => setSelectedChat(null));
   const [query, setQuery] = useState("");
   const [loadingChats, setLoadingChats] = useState(true);
   const [chatProblem, setChatProblem] = useState("");
@@ -117,7 +118,7 @@ export function ProChatWorkspace() {
     setBusyChatId(conversation.id);
     setChatProblem("");
     try {
-      const updated = await respondToChatRequest(conversation.id, accept);
+      const updated = await respondToChatRequest(conversation, accept);
       setConversations((current) => {
         if (!accept) return current.filter((item) => item.id !== conversation.id);
         const others = current.filter((item) => item.id !== conversation.id);
@@ -128,9 +129,9 @@ export function ProChatWorkspace() {
         ];
       });
       if (accept) {
-        setSelectedId(updated.id);
+        setSelectedChat(updated);
       } else if (selectedId === conversation.id) {
-        setSelectedId(null);
+        setSelectedChat(null);
       }
     } catch (error) {
       setChatProblem(error instanceof Error ? error.message : "Could not update this request.");
@@ -257,7 +258,7 @@ export function ProChatWorkspace() {
   const activeProblem = tab === "chats" ? chatProblem : sessionProblem || sessionsError;
 
   return (
-    <div className="grid h-full flex-1 max-md:max-h-[75dvh] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[minmax(320px,400px)_1fr]">
+    <div className="grid min-h-0 flex-1 max-md:max-h-[75dvh] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[minmax(320px,400px)_1fr]">
       {/* Left vertical pane: 3 tabs + scrollable requests/chats */}
       <aside
         aria-label="Requests and chats"
@@ -390,7 +391,7 @@ export function ProChatWorkspace() {
                         <li key={chat.id}>
                           <button
                             type="button"
-                            onClick={() => setSelectedId(chat.id)}
+                            onClick={() => setSelectedChat(chat)}
                             aria-current={selected ? "true" : undefined}
                             className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/60 ${
                               selected ? "border-l-4 border-l-primary bg-muted" : ""
@@ -644,10 +645,10 @@ export function ProChatWorkspace() {
           selectedId ? "flex" : "hidden"
         }`}
       >
-        {selectedId ? (
+        {selectedChat ? (
           <ConversationRoom
-            key={selectedId}
-            conversationId={selectedId}
+            key={`${selectedChat.id}:${selectedChat.requested_at}`}
+            conversationId={selectedChat.id}
             embedded
             onBack={backFromChat}
           />

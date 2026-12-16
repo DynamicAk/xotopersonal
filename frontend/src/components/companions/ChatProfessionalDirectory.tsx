@@ -5,10 +5,11 @@ import { StoredPhoto } from "@/components/shared/FileUpload";
 import { MessageSquare, Phone, Video } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { MyChats } from "@/components/companions/MyChats";
 import { Avatar, card, cta, ghost, Loading, page } from "@/components/shared/ui";
-import { listChatProfessionals, type ChatProfessional } from "@/services/chat";
+import { chatPresenceLabel } from "@/services/chat";
+import { useChatProfessionals } from "@/hooks/useChatProfessionals";
 import { cn } from "@/lib/utils";
 import { requestServiceCall } from "@/services/rtc";
 
@@ -17,33 +18,11 @@ const compact = "min-h-11 w-auto flex-1 px-3 text-sm sm:flex-none sm:px-5";
 
 export function ChatProfessionalDirectory() {
   const router = useRouter();
-  const [professionals, setProfessionals] = useState<ChatProfessional[]>([]);
-  const [problem, setProblem] = useState("");
-  const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const { people: professionals, problem, loading } = useChatProfessionals(attempt);
   const [callProblem, setCallProblem] = useState("");
   const [callBusyId, setCallBusyId] = useState("");
   const [failedId, setFailedId] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    listChatProfessionals().then(
-      (items) => {
-        if (active) {
-          setProfessionals(items);
-          setProblem("");
-        }
-      },
-      (error: unknown) => {
-        if (active) setProblem(error instanceof Error ? error.message : "Could not load professionals.");
-      },
-    ).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, [attempt]);
 
   async function requestCall(professionalId: string, sessionType: "audio" | "video") {
     setCallBusyId(`${professionalId}:${sessionType}`);
@@ -69,7 +48,7 @@ export function ChatProfessionalDirectory() {
       {problem && (
         <div role="alert" className="space-y-2">
           <p className="font-bold text-destructive">{problem}</p>
-          <button type="button" className="underline" onClick={() => { setLoading(true); setProblem(""); setAttempt((value) => value + 1); }}>
+          <button type="button" className="underline" onClick={() => setAttempt((value) => value + 1)}>
             Try again
           </button>
         </div>
@@ -80,7 +59,7 @@ export function ChatProfessionalDirectory() {
         <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
           {professionals.map((professional) => {
             const name = professional.display_name;
-            const free = professional.availability_status === "available";
+            const free = professional.presence_status === "online";
             const calls = (["audio", "video"] as const).filter((type) =>
               type === "audio" ? professional.audio_call_enabled : professional.video_call_enabled);
             return (
@@ -92,7 +71,7 @@ export function ChatProfessionalDirectory() {
                   <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                     {professional.is_therapist ? "Therapist" : "Companion"} ·
                     <span aria-hidden className={`size-2 shrink-0 rounded-full ${free ? "bg-pop-mint" : "bg-input"}`} />
-                    {free ? "Available" : "Away"}
+                    {chatPresenceLabel(professional.presence_status)}
                   </p>
                 </div>
                 <div className="flex basis-full flex-wrap gap-2 sm:pl-15">

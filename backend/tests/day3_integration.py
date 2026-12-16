@@ -2,6 +2,7 @@
 
 Run from backend with python tests/day3_integration.py. No cloud credentials needed.
 """
+import asyncio
 import os
 import sys
 import json
@@ -10,7 +11,7 @@ import threading
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -40,7 +41,7 @@ firebase_app = firebase_admin.initialize_app(EmulatorCredential(), {
     "projectId": PROJECT, "databaseURL": os.environ["FIREBASE_DATABASE_URL"]
 })
 from firebase import db
-from main import app, fastapi_app
+from main import app, fastapi_app, sio
 from fastapi.testclient import TestClient
 from botocore.response import StreamingBody
 from pypdf import PdfWriter
@@ -55,6 +56,7 @@ password = secrets.token_urlsafe(24)
 uids = []
 tokens = {}
 file_ids = []
+conversation_ids = []
 passed = 0
 
 def check(label, condition):
@@ -144,12 +146,22 @@ def check_auth():
           and not user_ref.get().exists)
     replies = race([("applicant", "POST", "/users/me")] * 2)
     expected = {"uid": uid, "role": "user", "account_status": "active"}
+    initial = {**expected, "profile_setup_required": True}
     check("concurrent account initialization creates one ordinary profile",
-          all(response.status_code == 200 and response.json() == expected for response in replies))
+          all(response.status_code == 200 and response.json() == initial for response in replies))
     created_at = user_ref.get().get("created_at")
     check("repeated initialization keeps the original profile",
-          call("applicant", "POST", "/users/me").json() == expected and user_ref.get().get("created_at") == created_at)
+          call("applicant", "POST", "/users/me").json() == initial and user_ref.get().get("created_at") == created_at)
     check("customer receives trusted identity", call("applicant", "GET", "/auth/me").json() == expected)
+    check("member profile rejects blank names and identity fields",
+          call("applicant", "PATCH", "/users/me", {"display_name": "  "}).status_code == 422
+          and call("applicant", "PATCH", "/users/me", {"display_name": "Test", "role": "admin"}).status_code == 422)
+    saved = call("applicant", "PATCH", "/users/me", {"display_name": "  Test Member  ", "phone": "+919876543210"})
+    check("member profile persists without repeating setup",
+          saved.status_code == 200 and saved.json()["display_name"] == "Test Member"
+          and saved.json()["profile_completed"] is True
+          and call("applicant", "GET", "/users/me").json() == saved.json()
+          and call("applicant", "POST", "/users/me").json() == {**expected, "profile_setup_required": False})
     admin_account = call("admin", "GET", "/auth/me").json()
     check("admin account shows its trusted UID, role, and status",
           bool(admin_account["uid"]) and admin_account["role"] == "admin" and admin_account["account_status"] == "active"
@@ -167,7 +179,7 @@ def check_auth():
           and account["account_status"] == "active" and account["created_at"] and "phone" not in account)
     application = {"title": "Test clinician", "specialization": ["Listening"], "bio": "",
                    "qualifications": ["Test qualification"], "applicant_type": "therapist",
-                   "display_name": "Test applicant", "languages": ["English"], "registration_number": "TEST-1"}
+                   "display_name": "Test applicant", "languages": ["English"], "registration_number": None}
     check_storage_application(application)
     check("admin can see the pending applicant",
           any(item["professional_id"] == uid for item in call("admin", "GET", "/professionals/admin/pending").json()["items"]))
@@ -190,7 +202,8 @@ def check_auth():
     review = {"decision": "approve", "reason": "Verified test applicant"}
     route = f"/professionals/admin/{uid}/review"
     check("customer cannot approve their own application", call("applicant", "PATCH", route, review).status_code == 403)
-    check("admin can approve the application", call("admin", "PATCH", route, review).status_code == 200)
+    check("admin can approve an application with a registration certificate and no number",
+          call("admin", "PATCH", route, review).status_code == 200)
     after = call("admin", "GET", "/professionals/admin/applications?limit=1").json()["counts"]
     check("approval moves the dashboard count from pending to approved",
           after == {**before["counts"], "pending": before["counts"]["pending"] - 1,
@@ -260,6 +273,59 @@ def check_directory(therapist, companion):
     db.collection("professional_profiles").document(therapist).update({"verification_status": "verified"})
 
 
+def check_end_chat(member_uid, professional_uid):
+    body = {"professional_id": professional_uid}
+    first = call("a", "POST", "/chat/conversations", body).json()["conversation"]
+    conversation_id = first["id"]
+    conversation_ids.append(conversation_id)
+    path = f"/chat/conversations/{conversation_id}"
+    version = {"requested_at": first["requested_at"]}
+    accept = {"accept": True, **version}
+    send_handler = sio.handlers["/"]["send_message"]
+
+    def send(uid, message_id):
+        with patch.object(sio, "get_session", AsyncMock(return_value={"uid": uid})), patch.object(sio, "emit", AsyncMock()):
+            return asyncio.run(send_handler("test-socket", {
+                "conversation_id": conversation_id, "message_id": message_id, "message": "Test message",
+            }))
+
+    check("only the assigned professional can accept the chat",
+          call("otherpro", "POST", path + "/respond", accept).status_code == 404
+          and call("pro", "POST", path + "/respond", accept).status_code == 200)
+    check("members can message in an accepted chat",
+          send(member_uid, "before-end").get("status") == "Message sent successfully")
+    check("an outsider cannot end the chat", call("outsider", "POST", path + "/end", version).status_code == 404)
+    with patch("routes.chat.emit_to_user", new_callable=AsyncMock) as emitted:
+        response = call("a", "POST", path + "/end", version)
+        check("member can end the chat and both participants are notified",
+              response.status_code == 200 and response.json()["conversation"]["request_status"] == "ended"
+              and {entry.args[0] for entry in emitted.await_args_list} == {member_uid, professional_uid}
+              and all(entry.args[2]["request_status"] == "ended" for entry in emitted.await_args_list))
+    check("ending a chat can be retried and the ended state persists",
+          call("a", "POST", path + "/end", version).status_code == 200
+          and call("pro", "GET", path).json()["conversation"]["request_status"] == "ended"
+          and all(not call(role, "GET", "/chat/conversations").json()["items"] for role in ("a", "pro")))
+    check("both participants are blocked from sending after End chat",
+          send(member_uid, "ended-member").get("request_status") == "ended"
+          and send(professional_uid, "ended-pro").get("request_status") == "ended")
+    new = call("a", "POST", "/chat/conversations", body).json()["conversation"]
+    check("a new chat request requires professional acceptance",
+          new["id"] == conversation_id and new["request_status"] == "requested"
+          and new["requested_at"] != first["requested_at"]
+          and "error" in send(member_uid, "pending-member")
+          and "error" in send(professional_uid, "pending-pro"))
+    check("professional can accept the fresh request and an old End chat action cannot close it",
+          call("pro", "POST", path + "/respond", accept).status_code == 409
+          and call("pro", "POST", path + "/respond", {**accept, "requested_at": new["requested_at"]}).status_code == 200
+          and call("a", "POST", path + "/end", version).status_code == 409
+          and send(professional_uid, "after-reaccept").get("status") == "Message sent successfully")
+    check("professional can also end the chat without deleting history",
+          call("pro", "POST", path + "/end", {"requested_at": new["requested_at"]}).status_code == 200
+          and call("a", "GET", path).json()["conversation"]["request_status"] == "ended"
+          and "error" in send(member_uid, "after-pro-end")
+          and len(list(db.collection("conversations").document(conversation_id).collection("messages").stream())) == 2)
+
+
 def run():
     a = fixture("a", "user")
     b = fixture("b", "user")
@@ -269,12 +335,34 @@ def run():
     fixture("admin", "admin")
     check_auth()
     check_directory(p, other)
+    check_end_chat(a, p)
     body = {"professional_id": p, "session_type": "audio"}
     check("unauthenticated request denied", call(None, "POST", "/sessions", body).status_code == 401)
     check("professional cannot create customer request", call("pro", "POST", "/sessions", body).status_code == 403)
     check("client cannot supply authoritative fields", call("a", "POST", "/sessions", {**body, "status": "accepted"}).status_code == 422)
     presence = call("a", "GET", "/presence/" + p)
     check("professional fixture online", presence.status_code == 200 and presence.json().get("status") == "online")
+    def member_presence():
+        items = call("a", "GET", "/chat/professionals").json()["items"]
+        return next(item["presence_status"] for item in items if item["id"] == p)
+
+    check("member directory shows an available professional with a live connection", member_presence() == "online")
+    check("manual Away takes effect while a professional tab is connected",
+          call("pro", "PATCH", "/professionals/me", {"availability_status": "away"}).status_code == 200
+          and member_presence() == "away")
+    check("manual Present restores member-visible availability",
+          call("pro", "PATCH", "/professionals/me", {"availability_status": "available"}).status_code == 200
+          and member_presence() == "online")
+    connections = rtdb.reference(f"presence/{p}/connections", app=firebase_app)
+    connections.child("second-tab").set({"connected_at": {".sv": "timestamp"}})
+    connections.child("test").delete()
+    check("one remaining tab keeps the professional online", member_presence() == "online")
+    connections.child("second-tab").delete()
+    check("losing the last tab shows offline even when Present is selected",
+          member_presence() == "offline"
+          and call("pro", "GET", "/presence/" + p).json()["availability_status"] == "available")
+    connections.child("test").set({"connected_at": {".sv": "timestamp"}})
+    check("reconnecting a tab restores availability", member_presence() == "online")
     rs = race([("a", "POST", "/sessions", body)] * 2)
     print("Duplicate race responses:", [(x.status_code, x.text[:500]) for x in rs], flush=True)
     check("concurrent identical requests: exactly one 201 and one 409", sorted(x.status_code for x in rs) == [201, 409])
@@ -388,6 +476,11 @@ def cleanup():
     # Only delete fixtures belonging to this unique run.
     for file_id in file_ids:
         db.collection("files").document(file_id).delete()
+    for conversation_id in conversation_ids:
+        conversation = db.collection("conversations").document(conversation_id)
+        for message in conversation.collection("messages").stream():
+            message.reference.delete()
+        conversation.delete()
     for uid in uids:
         user = db.collection("users").document(uid)
         for snap in user.collection("session_request_gates").stream():

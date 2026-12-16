@@ -1,6 +1,7 @@
 ﻿"use client";
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { Camera, FileUp } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { textLink } from "@/components/shared/ui";
 import { ApiError } from "@/services/backend";
 import { acceptedTypes, completeFile, deleteFile, downloadFile, fileError, isProfileImage, stageFile, storageStatus, uploadProblem, type StoragePurpose, type StorageStatus } from "@/services/fileStorage";
@@ -77,6 +78,7 @@ interface UploadProps {
 
 export function FileUpload({ label, purpose, status, fileId, onChange, onBusy }: UploadProps) {
   const input = useId();
+  const picker = useRef<HTMLInputElement>(null);
   const image = isProfileImage(purpose);
   const limit = image ? status.max_image_bytes : status.max_document_bytes;
   const [selected, setSelected] = useState<File>();
@@ -108,7 +110,7 @@ export function FileUpload({ label, purpose, status, fileId, onChange, onBusy }:
       setSelected(undefined);
       setPreview(undefined);
       setPendingId(undefined);
-      setActivity("File saved.");
+      setActivity(image ? "Profile photo saved." : "File saved.");
       if (fileId) {
         try {
           await deleteFile(fileId);
@@ -135,7 +137,7 @@ export function FileUpload({ label, purpose, status, fileId, onChange, onBusy }:
     try {
       await deleteFile(fileId);
       onChange(null);
-      setActivity("File removed.");
+      setActivity(image ? "Profile photo removed." : "File removed.");
     } catch (error) {
       setError(fileError(error));
       setActivity("");
@@ -145,15 +147,28 @@ export function FileUpload({ label, purpose, status, fileId, onChange, onBusy }:
     }
   }
 
-  const photoClass = "size-16 rounded-full object-cover";
-  return <div className="space-y-2">
-    <label className="block text-sm font-bold" htmlFor={input}>{label}</label>
-    {selected && preview ? (
-      // eslint-disable-next-line @next/next/no-img-element -- local file preview
-      <img src={preview} alt="Selected image preview" className={photoClass} />
-    ) : image && <StoredPhoto key={fileId} fileId={fileId} className={photoClass} />}
+  const photoClass = "size-14 shrink-0 rounded-full object-cover";
+  const photoAction = "flex min-h-11 max-w-full items-center justify-center gap-2 rounded-full border px-4 py-2 text-center text-sm font-bold disabled:opacity-50";
+  const photoButton = `${photoAction} border-input bg-background hover:bg-muted`;
+  return <div className={image ? "min-w-0 space-y-3 rounded-xl border border-border bg-muted/40 p-3 sm:p-4" : "min-w-0 space-y-2 p-4"}>
+    <label id={`${input}-label`} className="block text-sm font-bold" htmlFor={input}>{label}</label>
+    {image && <div className="flex min-w-0 flex-wrap items-center gap-3">
+      {selected && preview ? (
+        // eslint-disable-next-line @next/next/no-img-element -- local file preview
+        <img src={preview} alt="Selected image preview" className={photoClass} />
+      ) : <StoredPhoto key={fileId} fileId={fileId} className={photoClass} />}
+      <button type="button" className={photoButton} onClick={() => picker.current?.click()} disabled={busy} aria-describedby={`${input}-formats`}>
+        <Camera aria-hidden className="size-4 shrink-0" />
+        {selected ? "Choose another photo" : fileId ? "Change profile photo" : "Add profile photo"}
+      </button>
+    </div>}
+    {!image && <button type="button" className={photoButton} onClick={() => picker.current?.click()} disabled={busy} aria-describedby={`${input}-label`}>
+      <FileUp aria-hidden className="size-4 shrink-0" />
+      {selected ? "Choose another file" : fileId ? "Change file" : "Add file"}
+    </button>}
+    {image && <p id={`${input}-formats`} className="text-sm text-muted-foreground">JPEG, PNG or WebP, up to {limit / 1024 ** 2} MB.</p>}
     {fileId && !image && <FileDownload fileId={fileId} label="Download attached file" />}
-    <input id={input} className="block max-w-full text-sm" type="file" accept={acceptedTypes(purpose).join(",")} disabled={busy} onChange={(event) => {
+    <input ref={picker} id={input} hidden type="file" accept={acceptedTypes(purpose).join(",")} disabled={busy} onChange={(event) => {
       const file = event.target.files?.[0];
       event.target.value = "";
       if (!file) return;
@@ -166,10 +181,12 @@ export function FileUpload({ label, purpose, status, fileId, onChange, onBusy }:
     }} />
     {selected && <p className="break-all text-sm">{selected.name}</p>}
     {busy && activity === "Uploading…" && <progress aria-label="File upload progress" max={100} value={progress} />}
-    <div className="flex flex-wrap gap-4">
-      {selected && <button type="button" className={textLink} onClick={save} disabled={busy}>{error ? "Retry upload" : fileId ? "Replace file" : "Upload file"}</button>}
-      {fileId && <button type="button" className={textLink} onClick={remove} disabled={busy}>Remove file</button>}
-    </div>
+    {(selected || fileId) && <div className="flex flex-wrap gap-2">
+      {selected && <button type="button" className={`${photoAction} border-primary bg-primary text-primary-foreground hover:bg-primary/85`} onClick={save} disabled={busy}>
+        {error ? "Retry upload" : image ? "Upload photo" : fileId ? "Replace file" : "Upload file"}
+      </button>}
+      {fileId && <button type="button" className={photoButton} onClick={remove} disabled={busy}>{image ? "Remove photo" : "Remove file"}</button>}
+    </div>}
     {activity && <p role="status" className="text-sm">{activity}</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;

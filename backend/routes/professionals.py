@@ -310,8 +310,20 @@ def review_application(uid: str, body: Review, user=Depends(require_roles("admin
             "updated_at": firestore.SERVER_TIMESTAMP
         }
         if accepted and applicant_type in ("therapist", "companion"):
-            if applicant_type == "therapist" and (not profile.get("registration_number") or not profile.get("qualifications")):
-                raise HTTPException(409, "A registered professional needs a registration number and qualifications before approval")
+            if applicant_type == "therapist":
+                if not profile.get("qualifications"):
+                    raise HTTPException(409, "A registered professional needs qualifications before approval")
+                if not profile.get("registration_number"):
+                    files = db.collection("files")
+                    registration_uploaded = False
+                    for file_id in profile.get("verification_file_ids") or []:
+                        document = files.document(file_id).get(transaction=transaction).to_dict() or {}
+                        if (document.get("owner_uid") == uid and document.get("status") == "uploaded"
+                                and document.get("purpose") == "registration"):
+                            registration_uploaded = True
+                            break
+                    if not registration_uploaded:
+                        raise HTTPException(409, "A registration certificate is required before approval")
             changes["is_therapist"] = applicant_type == "therapist"
         transaction.update(ref, changes)
         if accepted:

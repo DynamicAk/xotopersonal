@@ -1,5 +1,4 @@
 // Applying as a registered professional or a companion: the answers, their checks, and the body sent to POST /professionals/apply.
-import { COUNCILS, type CouncilId } from "../content/apply.ts";
 import type { ApplyBody } from "./backend.ts";
 import { buildApplication, type Draft } from "./onboarding.ts";
 
@@ -10,8 +9,6 @@ export const TITLE_MAX = 120;
 export const YEARS_MAX = 80;
 export const QUALIFICATION_MAX = 120;
 export const QUALIFICATIONS_MAX = 30;
-export const REGISTRATION_MIN = 3;
-export const REGISTRATION_MAX = 40;
 export const AREAS_MAX = 8;
 export const BIO_MIN = 50;
 export const BIO_MAX = 3000;
@@ -26,15 +23,13 @@ export interface ProDraft {
   titleOther: string;
   years: string;
   qualifications: string[];
-  council: CouncilId | "";
-  registration: string;
   areas: string[];
   bio: string;
   languages: string[];
   declared: boolean;
 }
 
-export const EMPTY_PRO: ProDraft = { name: "", title: "", titleOther: "", years: "", qualifications: [""], council: "", registration: "", areas: [], bio: "", languages: [], declared: false };
+export const EMPTY_PRO: ProDraft = { name: "", title: "", titleOther: "", years: "", qualifications: [""], areas: [], bio: "", languages: [], declared: false };
 
 /** The server counts characters (code points), not UTF-16 units, so an emoji or Hindi text is not over-counted. */
 export const chars = (s: string) => [...s].length;
@@ -52,8 +47,6 @@ export function restorePro(saved: unknown): ProDraft {
     titleOther: text(s.titleOther, TITLE_MAX),
     years: typeof s.years === "string" ? s.years.slice(0, 3) : "",
     qualifications: qualifications.length ? qualifications : [""],
-    council: COUNCILS.some((c) => c.id === s.council) ? (s.council as CouncilId) : "",
-    registration: text(s.registration, REGISTRATION_MAX),
     areas: list(s.areas).slice(0, AREAS_MAX),
     bio: text(s.bio, BIO_MAX),
     languages: list(s.languages),
@@ -66,7 +59,6 @@ export const draftKey = (kind: "pro" | "companion", uid: string) => `apply-${kin
 
 const finalTitle = (d: ProDraft) => (d.title === "Other" ? d.titleOther : d.title).trim();
 const cleanQualifications = (d: ProDraft) => d.qualifications.map((q) => q.trim()).filter(Boolean);
-const registrationNumber = (d: ProDraft) => `${COUNCILS.find((c) => c.id === d.council)?.short ?? ""} ${d.registration.trim()}`.trim();
 
 /** What this screen still needs, in words. Empty when nothing is. */
 export function proStepProblem(step: ProStep, d: ProDraft): string {
@@ -86,9 +78,6 @@ export function proStepProblem(step: ProStep, d: ProDraft): string {
       if (!q.length) return "Add at least one qualification.";
       if (q.length > QUALIFICATIONS_MAX) return `Keep it to ${QUALIFICATIONS_MAX} qualifications.`;
       if (q.some((x) => chars(x) > QUALIFICATION_MAX)) return `Keep each qualification under ${QUALIFICATION_MAX} characters.`;
-      if (!d.council) return "Pick the council or body you are registered with.";
-      const r = d.registration.trim();
-      if (chars(r) < REGISTRATION_MIN || chars(r) > REGISTRATION_MAX || !/^[A-Za-z0-9][A-Za-z0-9 ./-]*$/.test(r)) return `Enter your registration number: ${REGISTRATION_MIN} to ${REGISTRATION_MAX} letters, digits, spaces, dots, dashes or slashes.`;
       return "";
     }
     case "areas":
@@ -126,7 +115,7 @@ export const buildProfessionalApplication = (d: ProDraft): ApplyBody => ({
   applicant_type: "therapist",
   display_name: d.name.trim(),
   languages: d.languages,
-  registration_number: registrationNumber(d),
+  registration_number: null,
   additional_data: { mood: null, prompts: [] },
 });
 

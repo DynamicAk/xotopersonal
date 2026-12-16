@@ -3,7 +3,7 @@ import { Avatar } from "@/components/shared/ui";
 import { StoredPhoto } from "@/components/shared/FileUpload";
 
 /** One person in a list. The whole card is the single link. */
-export function PersonRow({ href, id, name, kind, detail, price, status, live, photoFileId }: { href: string; id: string; name: string; kind: string; detail: string; price: string; status: string; live: boolean; photoFileId?: string | null }) {
+export function PersonRow({ href, id, name, kind, detail, price, status, live, photoFileId, statusDot }: { href: string; id: string; name: string; kind: string; detail: string; price: string; status: string; live: boolean; photoFileId?: string | null; statusDot?: "online" | "inactive" }) {
   return (
     <article className="relative flex h-full gap-3 rounded-2xl border border-border p-2.5 transition-[translate,border-color] duration-150 hover:border-pop-ink hover:shadow-[0_14px_30px_-18px_rgb(21_32_43/0.5)] has-active:bg-muted has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-primary motion-safe:pointer-fine:hover:-translate-y-0.5">
       <span className="relative self-start">
@@ -23,10 +23,16 @@ export function PersonRow({ href, id, name, kind, detail, price, status, live, p
           <span aria-hidden className="shrink-0 font-bold text-primary">View</span>
         </div>
         <p className="truncate font-bold">{kind}</p>
+        {statusDot && (
+          <p className="mt-0.5 flex items-center gap-1.5">
+            <span aria-hidden className={`size-2 shrink-0 rounded-full ${statusDot === "online" ? "bg-pop-mint" : "bg-input"}`} />
+            {status}
+          </p>
+        )}
         <p className="line-clamp-2">{detail}</p>
         <p className="mt-0.5 flex flex-wrap justify-between gap-x-3">
           <span className="font-bold text-foreground tabular-nums">{price}</span>
-          <span className={live ? "rounded-full bg-pop-mint px-2 font-bold text-pop-ink" : ""}>{status}</span>
+          {!statusDot && status && <span className={live ? "rounded-full bg-pop-mint px-2 font-bold text-pop-ink" : ""}>{status}</span>}
         </p>
       </div>
     </article>

@@ -171,7 +171,10 @@ def complete(file_id: UUID, user=Depends(current_user), storage=Depends(get_stor
             return current["status"]
         target = profile_target(file["purpose"], user, transaction)
         if target:
-            transaction.update(target, {"photo_file_id": file_id.hex, "updated_at": timestamp})
+            changes = {"photo_file_id": file_id.hex, "updated_at": timestamp}
+            if file["purpose"] == "client_profile":
+                changes["google_photo_url"] = None
+            transaction.update(target, changes)
         transaction.update(ref, {"object_key": key, "status": "uploaded", "updated_at": timestamp})
         return "published"
 

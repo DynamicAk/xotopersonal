@@ -6,16 +6,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConversationRoom } from "@/components/companions/ConversationRoom";
 import { Avatar, cta, ghost, Offline } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
+import { useChatProfessionals } from "@/hooks/useChatProfessionals";
 import { usePhoneBack } from "@/hooks/usePhoneBack";
-import { listChatConversations, listChatProfessionals, listenForChatRequests, requestChat, type ChatConversation, type ChatProfessional } from "@/services/chat";
+import { chatPresenceLabel, listChatConversations, listenForChatRequests, requestChat, type ChatConversation, type ChatProfessional } from "@/services/chat";
 import { peerOf } from "@/services/chat-room";
 import { requestServiceCall } from "@/services/rtc";
 import { getUser } from "@/services/user";
 
 type Tab = "chats" | "people";
-type Picked = { kind: "chat" | "person"; id: string };
+type Picked = { kind: "chat"; id: string; requestedAt: string } | { kind: "person"; id: string };
+const pickChat = (chat: ChatConversation): Picked => ({ kind: "chat", id: chat.id, requestedAt: chat.requested_at });
 
-const STATUS = { requested: "Waiting for them to accept", accepted: "Chat open", declined: "Declined" } as const;
+const STATUS = { requested: "Waiting for them to accept", accepted: "Chat open", declined: "Declined", ended: "Chat ended" } as const;
 const tabClass = (on: boolean) =>
   `flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-bold transition-colors ${on ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`;
 const rowClass = (on: boolean) =>
@@ -29,12 +31,11 @@ export function MemberChats() {
   const router = useRouter();
   const online = useOnline();
   const [chats, setChats] = useState<ChatConversation[]>([]);
-  const [people, setPeople] = useState<ChatProfessional[]>([]);
+  const { people, problem: peopleProblem } = useChatProfessionals();
   const [tab, setTab] = useState<Tab>("chats");
   const [picked, setPicked] = useState<Picked | null>(null);
   const [query, setQuery] = useState("");
   const [problem, setProblem] = useState("");
-  const [peopleProblem, setPeopleProblem] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [actionProblem, setActionProblem] = useState("");
@@ -60,10 +61,6 @@ export function MemberChats() {
       },
       () => active && setProblem("Your chats could not be loaded."),
     ).finally(() => active && setLoading(false));
-    listChatProfessionals().then(
-      (items) => active && setPeople(items),
-      (error: unknown) => active && setPeopleProblem(error instanceof Error ? error.message : "Could not load people."),
-    );
     // An accept or decline arrives over the socket; the interval is the fallback if it drops.
     const stop = listenForChatRequests(() => void reload(), () => {});
     const interval = window.setInterval(() => void reload(), 30_000);
@@ -79,9 +76,9 @@ export function MemberChats() {
 
   // A person you already talk to opens that chat; a declined one can be asked again.
   function pickPerson(p: ChatProfessional) {
-    const existing = chats.find((c) => c.professional_id === p.id && c.request_status !== "declined");
+    const existing = chats.find((c) => c.professional_id === p.id && (c.request_status === "requested" || c.request_status === "accepted"));
     setActionProblem("");
-    setPicked(existing ? { kind: "chat", id: existing.id } : { kind: "person", id: p.id });
+    setPicked(existing ? pickChat(existing) : { kind: "person", id: p.id });
   }
 
   async function sendRequest(p: ChatProfessional) {
@@ -91,7 +88,7 @@ export function MemberChats() {
       const conversation = await requestChat(p.id);
       await reload();
       setTab("chats");
-      setPicked({ kind: "chat", id: conversation.id });
+      setPicked(pickChat(conversation));
     } catch (error) {
       setActionProblem(error instanceof Error ? error.message : "Could not send the chat request.");
     } finally {
@@ -159,7 +156,7 @@ export function MemberChats() {
                       const on = picked?.kind === "chat" && picked.id === chat.id;
                       return (
                         <li key={chat.id}>
-                          <button type="button" onClick={() => setPicked({ kind: "chat", id: chat.id })} aria-current={on ? "true" : undefined} className={rowClass(on)}>
+                          <button type="button" onClick={() => setPicked(pickChat(chat))} aria-current={on ? "true" : undefined} className={rowClass(on)}>
                             <Avatar id={peer.id} name={peer.name} className="size-10 text-sm" />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-sm font-bold">{peer.name}</span>
@@ -184,7 +181,7 @@ export function MemberChats() {
                   <ul className="divide-y divide-border">
                     {shownPeople.map((p) => {
                       const on = picked?.kind === "person" && picked.id === p.id;
-                      const free = p.availability_status === "available";
+                      const free = p.presence_status === "online";
                       return (
                         <li key={p.id}>
                           <button type="button" onClick={() => pickPerson(p)} aria-current={on ? "true" : undefined} className={rowClass(on)}>
@@ -194,7 +191,7 @@ export function MemberChats() {
                               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                                 {p.is_therapist ? "Therapist" : "Companion"} ·
                                 <span aria-hidden className={`size-2 shrink-0 rounded-full ${free ? "bg-pop-mint" : "bg-input"}`} />
-                                {free ? "Available" : "Away"}
+                                {chatPresenceLabel(p.presence_status)}
                               </span>
                             </span>
                           </button>
@@ -210,7 +207,7 @@ export function MemberChats() {
 
         <section aria-label="Chat window" className={`h-full min-h-0 flex-1 flex-col overflow-hidden bg-muted/20 md:flex ${picked ? "flex" : "hidden"}`}>
           {picked?.kind === "chat" ? (
-            <ConversationRoom key={picked.id} conversationId={picked.id} embedded onBack={back} />
+            <ConversationRoom key={`${picked.id}:${picked.requestedAt}`} conversationId={picked.id} embedded onBack={back} />
           ) : person ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               <button type="button" onClick={back} className="m-2 flex min-h-11 items-center gap-1.5 self-start px-2 text-sm font-bold md:hidden">

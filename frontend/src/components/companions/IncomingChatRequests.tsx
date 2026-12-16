@@ -67,7 +67,7 @@ export function IncomingChatRequests() {
     setBusyId(request.id);
     setProblem("");
     try {
-      const conversation = await respondToChatRequest(request.id, accept);
+      const conversation = await respondToChatRequest(request, accept);
       setRequests((current) => current.filter((item) => item.id !== request.id));
       if (accept) router.push(`/friends/chat/conversation/${conversation.id}`);
     } catch (error) {

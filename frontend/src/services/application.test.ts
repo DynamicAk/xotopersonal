@@ -10,8 +10,6 @@ const good: ProDraft = {
   title: "Clinical psychologist",
   years: "8",
   qualifications: ["M.Phil Clinical Psychology, NIMHANS", ""],
-  council: "rci",
-  registration: "A12345",
   areas: ["sleep", "Trauma"],
   bio: "I work with adults on sleep, worry and low mood. A first session is a calm conversation about what is going on and what you want from therapy.",
   languages: ["English", "Hindi"],
@@ -22,7 +20,7 @@ test("a complete application has no problem on any screen", () => {
   assert.equal(firstProblem(good), null);
 });
 
-test("the body holds only fields a person fills in, trimmed, with the council in front of the number", () => {
+test("the body holds only fields a person fills in, trimmed, without collecting a registration number", () => {
   const body = buildProfessionalApplication({ ...good, name: "  Meera Nair ", qualifications: ["  M.Phil  ", "", "  "] });
   assert.deepEqual(body, {
     title: "Clinical psychologist",
@@ -34,17 +32,17 @@ test("the body holds only fields a person fills in, trimmed, with the council in
     applicant_type: "therapist",
     display_name: "Meera Nair",
     languages: ["English", "Hindi"],
-    registration_number: "RCI A12345",
+    registration_number: null,
     additional_data: { mood: null, prompts: [] },
   });
   // Approval, status, rating, price and role are the server's. None of them may ever be sent.
   for (const key of ["approval_status", "verification_status", "role", "rating_average", "is_therapist", "audio_price_per_minute", "reviewed_by"]) assert.ok(!(key in body), key);
 });
 
-test("'Other' title and council are written out, never sent as the word Other", () => {
-  const body = buildProfessionalApplication({ ...good, title: "Other", titleOther: " Art therapist ", council: "other", registration: "IAAT-204" });
+test("'Other' title is written out", () => {
+  const body = buildProfessionalApplication({ ...good, title: "Other", titleOther: " Art therapist " });
   assert.equal(body.title, "Art therapist");
-  assert.equal(body.registration_number, "Association IAAT-204");
+  assert.equal(body.registration_number, null);
 });
 
 test("server limits hold at the edge and fail one past it (title 120, experience 0-80, bio 3000, 30 qualifications, 20 areas)", () => {
@@ -75,9 +73,7 @@ test("length is counted in characters, as the server does, so emoji and Hindi ar
 test("each screen reports only its own problem, in words", () => {
   assert.match(proStepProblem("practice", { ...good, name: "M" }), /name/i);
   assert.match(proStepProblem("practice", { ...good, title: "" }), /title/i);
-  assert.match(proStepProblem("credentials", { ...good, council: "" }), /council|body/i);
-  assert.match(proStepProblem("credentials", { ...good, registration: "1" }), /registration/i);
-  assert.match(proStepProblem("credentials", { ...good, registration: "ab<script>" }), /registration/i);
+  assert.match(proStepProblem("credentials", { ...good, qualifications: [] }), /qualification/i);
   assert.match(proStepProblem("areas", { ...good, areas: [] }), /at least one/i);
   assert.match(proStepProblem("about", { ...good, languages: [] }), /language/i);
   assert.match(proStepProblem("send", { ...good, declared: false }), /tick/i);
@@ -130,7 +126,6 @@ test("a saved draft from a broken or older version is repaired, never trusted", 
   assert.equal(repaired.years, "");
   assert.deepEqual(repaired.qualifications, [""]);
   assert.deepEqual(repaired.areas, ["sleep"]);
-  assert.equal(repaired.council, "");
   assert.equal(repaired.declared, false);
   assert.equal(repaired.bio.length, 3000);
 });

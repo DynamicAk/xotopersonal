@@ -9,6 +9,7 @@ export interface User {
   uid?: string;
   email?: string;
   door?: Door;
+  profileSetupRequired?: boolean;
   role: "client" | "pro" | "companion";
   chatUserId?: string;
   companionId?: string | null;
@@ -70,6 +71,7 @@ export async function completeFirebaseLogin(identity: FirebaseUser): Promise<Use
     if (me.uid !== identity.uid || firebaseAuth().currentUser !== identity) throw new Error("Your sign-in changed. Try again.");
     const door = doorFor(me, profile);
     const user: User = { uid: me.uid, chatUserId: me.uid, email: identity.email ?? undefined, phone: identity.phoneNumber ?? "", door,
+      profileSetupRequired: me.profile_setup_required,
       role: door === "therapist" ? "pro" : door === "companion" ? "companion" : "client" };
     realUser = user;
     accountError = "";
@@ -99,6 +101,12 @@ export async function completeFirebaseLogin(identity: FirebaseUser): Promise<Use
 export function syncVerifiedDoor(uid: string, door: Door) {
   if (realUser?.uid !== uid || demoAuth || realUser.door === door) return;
   realUser = { ...realUser, door, role: door === "therapist" ? "pro" : door === "companion" ? "companion" : "client" };
+  publish();
+}
+
+export function finishProfileSetup(uid: string) {
+  if (realUser?.uid !== uid || !realUser.profileSetupRequired) return;
+  realUser = { ...realUser, profileSetupRequired: false };
   publish();
 }
 
