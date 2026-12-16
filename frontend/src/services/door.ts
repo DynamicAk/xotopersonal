@@ -38,7 +38,7 @@ export function homeFor(door: Door, next: string | null): string {
   if (door === "admin") return ADMIN_PAGES.test(path) ? target : "/admin";
   if (door === "therapist") return THERAPIST_PAGES.test(path) ? target : "/therapy/pro";
   if (door === "companion") return COMPANION_PAGES.test(path) ? target : "/companion";
-  return STAFF_WORKSPACES.test(path) ? "/welcome" : target;
+  return STAFF_WORKSPACES.test(path) ? "/therapy/home" : target;
 }
 
 // Browsing, booking and the deck. A companion still needs /friends/chat/*: that is where they answer.

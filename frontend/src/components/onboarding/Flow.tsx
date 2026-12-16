@@ -82,6 +82,8 @@ function Router({ fixed }: { fixed?: Path }) {
   // Identity shown when the account cannot open the therapist workspace.
   const [denied, setDenied] = useState("");
   const [sending, setSending] = useState(false);
+  // Which form the sign-in screen is showing, so its title and the panel beside it agree with it.
+  const [authMode, setAuthMode] = useState<"signin" | "register" | "reset">("signin");
   // True while the account is being looked up after sign-in, so the "already signed in" redirect does not jump ahead of it.
   const [deciding, setDeciding] = useState(false);
   const [problem, setProblem] = useState("");
@@ -108,7 +110,7 @@ function Router({ fixed }: { fixed?: Path }) {
     if (door !== "member") return homeFor(door, next);
     if (!signin && companion) return demoAuth ? url("name") : "/account/apply/companion";
     if (!signin && draft.pro && !demoAuth) return "/account/apply/professional";
-    if (getUser()?.profileSetupRequired && !/^\/account\/apply(?:\/|$)/.test(next ?? "")) return "/welcome";
+    if (getUser()?.profileSetupRequired && !/^\/account\/apply(?:\/|$)/.test(next ?? "")) return "/therapy/home";
     return homeFor(door, next);
   };
   // The selected route requires the backend's approved therapist profile.
@@ -129,7 +131,7 @@ function Router({ fixed }: { fixed?: Path }) {
       return;
     }
     if (door === "member" && getUser()?.profileSetupRequired && !companion && !draft.pro) {
-      router.replace("/welcome");
+      router.replace("/therapy/home");
       return;
     }
     // The backend already holds this application (maybe from another device), so this browser must not send them back through the questions.
@@ -221,8 +223,8 @@ function Router({ fixed }: { fixed?: Path }) {
     if ((arrived && !problem) || deciding) return <Loading label="Taking you in" />;
     return (
       // Back to wherever they came from; a fresh tab has nothing behind it, so it goes to the landing page.
-      <Frame screen="signin" order={0} title="Sign in" onBack={() => (window.history.length > 1 ? router.back() : router.replace("/"))} aside={<Aside scene="signin" draft={draft} />}>
-        {user ? <Next label="Try again" onClick={signedIn} /> : <LoginForm onDone={signedIn} />}
+      <Frame screen="signin" order={0} title={{ signin: "Sign in", register: "Create your account", reset: "Reset your password" }[authMode]} onBack={() => (window.history.length > 1 ? router.back() : router.replace("/"))} aside={<Aside scene={authMode} draft={draft} />}>
+        {user ? <Next label="Try again" onClick={signedIn} /> : <LoginForm onDone={signedIn} onMode={setAuthMode} />}
         {problem && <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>}
       </Frame>
     );

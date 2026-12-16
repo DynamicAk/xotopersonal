@@ -1,6 +1,6 @@
 "use client";
 
-import { BadgeCheck, ChevronRight, MessageCircle } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { ApplicationStatus } from "@/components/apply/ApplicationStatus";
 import { useApplication } from "@/components/apply/useApplication";
@@ -8,18 +8,23 @@ import { RequireSignIn } from "@/components/shared/RequireSignIn";
 import { Loading, Offline, page, textLink } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
 
-const card = "ring-inside group flex min-h-16 items-center gap-4 rounded-2xl border border-input bg-background p-4 transition-[scale] duration-150 hover:border-pop-ink active:scale-[0.99] has-focus-visible:outline-2";
+// Two doors, tinted as on Home: sky for professionals, sun for companions. The segments are the onboarding progress, first one lit.
+const card = "ring-inside group flex flex-col gap-5 rounded-3xl p-6 transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-0.5 hover:shadow-md active:scale-[0.99] has-focus-visible:outline-2 motion-reduce:transition-none lg:p-8";
 
-function Role({ href, icon: Icon, title, text, note }: { href: string; icon: typeof BadgeCheck; title: string; text: string; note: string }) {
+function Role({ href, title, text, note, tint }: { href: string; title: string; text: string; note: string; tint: string }) {
   return (
-    <Link href={href} className={card}>
-      <span aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-full bg-pop-sun text-pop-ink"><Icon className="size-6" /></span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-lg leading-snug font-bold">{title}</span>
-        <span className="mt-1 block text-[0.9375rem] text-muted-foreground">{text}</span>
-        <span className="mt-1 block text-sm font-bold">{note}</span>
+    <Link href={href} className={`${card} ${tint}`}>
+      <span className="flex items-start justify-between gap-4">
+        <span className="display text-2xl leading-tight font-extrabold lg:text-3xl">{title}</span>
+        <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-pop-ink text-white"><ArrowRight className="size-5 transition-transform duration-200 group-hover:translate-x-0.5 motion-reduce:transition-none" /></span>
       </span>
-      <ChevronRight aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+      <span className="block max-w-prose text-base text-pop-ink/80 lg:text-lg">{text}</span>
+      <span className="mt-auto space-y-2.5">
+        <span aria-hidden className="flex gap-1.5">
+          {Array.from({ length: 6 }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i ? "bg-pop-ink/20" : "bg-pop-ink"}`} />)}
+        </span>
+        <span className="block text-sm font-bold">{note}</span>
+      </span>
     </Link>
   );
 }
@@ -48,16 +53,16 @@ function Body({ again }: { again: boolean }) {
     );
   }
   return (
-    <div className={`${page} lg:max-w-3xl lg:py-10`}>
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold lg:text-3xl">Apply to work on Xoto</h1>
-        <p className="text-muted-foreground">Use the account you already have. You keep it as a member. You can apply for one role at a time.</p>
+    <div className={`${page} lg:grid lg:max-w-6xl lg:grid-cols-[5fr_7fr] lg:content-center lg:gap-x-16 lg:space-y-0 lg:py-16`}>
+      <div className="space-y-3 lg:pt-2">
+        <Link href="/account" className={textLink}>Back to your account</Link>
+        <h1 className="display text-4xl leading-[1.05] font-extrabold text-balance lg:text-6xl">Apply to work on Xoto</h1>
+        <p className="text-muted-foreground lg:text-lg">Use the account you already have. You keep it as a member. You can apply for one role at a time.</p>
       </div>
-      <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0">
-        <Role href="/account/apply/professional" icon={BadgeCheck} title="Registered professional" text="Counsellors, psychologists and psychiatrists. Voice and video sessions." note="Six short screens. Have your registration certificate ready." />
-        <Role href="/account/apply/companion" icon={MessageCircle} title="Companion" text="Friendly, non-clinical chat. Not therapy. No qualifications needed." note="Six short screens. Your real name is never shown." />
+      <div className="space-y-4">
+        <Role href="/account/apply/professional" tint="bg-pop-sky/30" title="Registered professional" text="Counsellors, psychologists and psychiatrists. Voice and video sessions." note="Six short screens. Have your registration certificate ready." />
+        <Role href="/account/apply/companion" tint="bg-pop-sun/40" title="Companion" text="Friendly, non-clinical chat. Not therapy. No qualifications needed." note="Six short screens. Your real name is never shown." />
       </div>
-      <Link href="/account" className={textLink}>Back to your account</Link>
     </div>
   );
 }

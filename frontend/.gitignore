@@ -55,3 +55,16 @@ src/components/sites/
 
 # Locally installed third-party skills (install per machine, not committed)
 .claude/skills/design-taste-frontend/
+
+# AI-agent instructions and context: local to each machine, never committed
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.claude/
+.agents/
+.impeccable/
+PRODUCT.md
+DESIGN.md
+/docs/development.md
+/docs/superpowers/
+/docs/research/

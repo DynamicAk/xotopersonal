@@ -8,13 +8,13 @@ test("each kind of account has one home, and a deliberate link still wins", () =
   assert.equal(homeFor("admin", null), "/admin");
   assert.equal(homeFor("admin", "/therapy/pro"), "/admin");
   assert.equal(homeFor("admin", "/admin?uid=x"), "/admin?uid=x");
-  assert.equal(homeFor("member", null), "/welcome");
+  assert.equal(homeFor("member", null), "/therapy/home");
   assert.equal(homeFor("member", "/therapy/p/3"), "/therapy/p/3");
   for (const restricted of ["/admin/applications?status=pending", "/therapy/pro", "/companion/chats", "/account/../admin"]) {
-    assert.equal(homeFor("member", restricted), "/welcome", restricted);
+    assert.equal(homeFor("member", restricted), "/therapy/home", restricted);
   }
   // A link may not send anyone to another person's page or off the site.
-  assert.equal(homeFor("member", "//evil.example"), "/welcome");
+  assert.equal(homeFor("member", "//evil.example"), "/therapy/home");
   // A companion or applicant is not sent to member pages by a stale link.
   assert.equal(homeFor("companion", "/therapy/home"), "/companion");
   assert.equal(homeFor("companion", "/companion/chats"), "/companion/chats");

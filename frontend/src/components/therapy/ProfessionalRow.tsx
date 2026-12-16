@@ -1,5 +1,6 @@
 import { PersonRow } from "@/components/shared/PersonRow";
 import { rupees } from "@/components/shared/ui";
+import { CONCERNS } from "@/content/concerns";
 import { chatPresenceLabel, type ChatPresence } from "@/services/chat";
 import type { Professional } from "@/services/types";
 import type { DirectoryProfessional } from "@/services/professionals";
@@ -18,6 +19,7 @@ export function ProfessionalRow({ p, presence }: { p: Professional | DirectoryPr
       status={presence ? chatPresenceLabel(presence) : demo ? (p.availableNow ? "Available now" : `Next: ${p.nextSlot ?? "no time listed"}`) : ""}
       statusDot={presence ? (presence === "online" ? "online" : "inactive") : undefined}
       live={p.availableNow}
+      chips={p.concerns.map((topic) => CONCERNS.find((c) => c.id === topic)?.label ?? topic)}
     />
   );
 }

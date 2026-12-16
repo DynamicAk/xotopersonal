@@ -1,10 +1,12 @@
 "use client";
 
-import { ArrowLeft, MessageSquare, Phone, Search, UserRound, Video } from "lucide-react";
+import { ArrowLeft, MessageSquare, Search, UserRound } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConversationRoom } from "@/components/companions/ConversationRoom";
-import { Avatar, cta, ghost, Offline } from "@/components/shared/ui";
+import { PersonCard, PersonPhoto } from "@/components/companions/PersonCard";
+import { PersonSheet, type Way } from "@/components/companions/PersonSheet";
+import { Avatar, ghost, Offline } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
 import { useChatProfessionals } from "@/hooks/useChatProfessionals";
 import { usePhoneBack } from "@/hooks/usePhoneBack";
@@ -72,7 +74,8 @@ export function MemberChats() {
   const shownChats = useMemo(() => chats.filter((c) => peerOf(c, me).name.toLowerCase().includes(needle)), [chats, me, needle]);
   const shownPeople = useMemo(() => people.filter((p) => p.display_name.toLowerCase().includes(needle)), [people, needle]);
   const waiting = chats.filter((c) => c.request_status === "requested").length;
-  const person = picked?.kind === "person" ? people.find((p) => p.id === picked.id) : undefined;
+  // With no chats and one person to ask, open them straight away rather than an empty pane.
+  const person = picked?.kind === "person" ? people.find((p) => p.id === picked.id) : !picked && !loading && chats.length === 0 && people.length === 1 ? people[0] : undefined;
 
   // A person you already talk to opens that chat; a declined one can be asked again.
   function pickPerson(p: ChatProfessional) {
@@ -185,7 +188,7 @@ export function MemberChats() {
                       return (
                         <li key={p.id}>
                           <button type="button" onClick={() => pickPerson(p)} aria-current={on ? "true" : undefined} className={rowClass(on)}>
-                            <Avatar id={p.id} name={p.display_name} className="size-10 text-sm" />
+                            <PersonPhoto person={p} className="size-10 rounded-full text-sm" />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-sm font-bold">{p.display_name}</span>
                               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -213,37 +216,28 @@ export function MemberChats() {
               <button type="button" onClick={back} className="m-2 flex min-h-11 items-center gap-1.5 self-start px-2 text-sm font-bold md:hidden">
                 <ArrowLeft aria-hidden className="size-4" />Back
               </button>
-              <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center">
-                <Avatar id={person.id} name={person.display_name} className="size-20" />
-                <div>
-                  <p className="text-sm text-muted-foreground">{person.is_therapist ? "Therapist" : "Companion"}</p>
-                  <h2 className="text-2xl font-semibold wrap-anywhere">{person.display_name}</h2>
-                </div>
-                <p className="max-w-sm text-sm text-muted-foreground">Send a request to start a private chat. They must accept before messaging is enabled.</p>
-                {actionProblem && <p role="alert" className="text-sm font-bold text-destructive">{actionProblem}</p>}
-                <div className="flex flex-wrap justify-center gap-2">
-                  <button type="button" className={`${cta} min-h-11 px-5 text-sm`} disabled={!!busy} onClick={() => void sendRequest(person)}>
-                    <MessageSquare aria-hidden className="size-4" />{busy === `chat:${person.id}` ? "Sending request…" : "Request a chat"}
-                  </button>
-                  {person.audio_call_enabled && (
-                    <button type="button" className={`${ghost} min-h-11 px-5 text-sm`} disabled={!!busy} onClick={() => void call(person, "audio")}>
-                      <Phone aria-hidden className="size-4" />{busy === `audio:${person.id}` ? "Sending…" : "Voice"}
-                    </button>
-                  )}
-                  {person.video_call_enabled && (
-                    <button type="button" className={`${ghost} min-h-11 px-5 text-sm`} disabled={!!busy} onClick={() => void call(person, "video")}>
-                      <Video aria-hidden className="size-4" />{busy === `video:${person.id}` ? "Sending…" : "Video"}
-                    </button>
-                  )}
-                </div>
-              </div>
+              <PersonSheet key={person.id} as="h2" person={person} busy={busy.endsWith(person.id) ? (busy.split(":")[0] as Way) : ""} problem={actionProblem}
+                disabled={!!busy} onWay={(way) => void (way === "chat" ? sendRequest(person) : call(person, way))} />
             </div>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-              <span aria-hidden className="flex size-14 items-center justify-center rounded-full bg-muted text-muted-foreground"><MessageSquare className="size-6" /></span>
-              <h2 className="text-lg font-semibold">Pick a chat or someone new</h2>
-              <p className="max-w-sm text-sm text-muted-foreground">Open a chat on the left and it appears here, or choose someone under People to ask for a chat.</p>
-              <button type="button" className={ghost} onClick={() => setTab("people")}>Find people</button>
+            <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-8 lg:px-10">
+              <div>
+                <h2 className="text-xl font-semibold">{chats.length ? "Pick a chat, or ask someone new" : "Ask someone to chat"}</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Open a chat on the left, or choose a person. They accept before you can message.</p>
+              </div>
+              {people.length > 0 ? (
+                <ul className="stagger grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]">
+                  {people.map((p) => (
+                    <li key={p.id} className="rounded-2xl border border-border bg-card lg:border-0 lg:bg-transparent">
+                      <PersonCard person={p}>
+                        <button type="button" className={`${ghost} min-h-11 w-auto flex-1 px-4 text-sm`} aria-label={`Choose ${p.display_name}`} onClick={() => { setTab("people"); pickPerson(p); }}>Choose</button>
+                      </PersonCard>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <button type="button" className={`${ghost} self-start`} onClick={() => setTab("people")}>Find people</button>
+              )}
             </div>
           )}
         </section>

@@ -102,7 +102,33 @@ export interface LiveSession extends SessionResult {
   request_expires_at: string | null;
   client_name_snapshot: string | null;
   professional_name_snapshot: string | null;
-  pricing_snapshot: { amount_paise: number; model: "per_minute" | "fixed_price" } | null;
+  duration_minutes: number | null;
+  secured_amount_paise: number;
+  payment_status: "pending" | "paid" | "failed" | "expired" | "refund_pending" | "refunded" | null;
+  refund_manual_review?: boolean;
+  pricing_snapshot: {
+    amount_paise: number;
+    unit_amount_paise: number;
+    duration_minutes: number;
+    currency: "INR";
+    model: "per_minute" | "fixed_price";
+  } | null;
+}
+
+export interface SessionPayment {
+  payment_id: string;
+  payment_status: "pending" | "paid" | "failed" | "expired" | "refund_pending" | "refunded";
+  amount_paise: number;
+  currency: "INR";
+  refund_status?: string | null;
+  refund_manual_review?: boolean;
+}
+
+export interface CashfreeOrder {
+  payment_id: string;
+  payment_session_id: string;
+  environment: "sandbox" | "production";
+  payment_status: SessionPayment["payment_status"];
 }
 
 export class ApiError extends Error {
@@ -156,7 +182,7 @@ export function createBackend(deps: Deps) {
     if (!token) throw new ApiError(401, "Sign in to continue.");
     let response: Response;
     try {
-      response = await deps.fetch(`${deps.base}${path}`, { ...init, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` } });
+      response = await deps.fetch(`${deps.base}${path}`, { ...init, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...init.headers } });
     } catch {
       throw new ApiError(503, "Can’t reach Xoto. Check your connection and try again.");
     }
@@ -196,9 +222,16 @@ export function createBackend(deps: Deps) {
       return call(`/professionals?${query}`) as Promise<{ items: DirectoryProfile[]; next_cursor: string | null }>;
     },
     getDirectoryProfile: (id: string) => call(`/professionals/directory/${encodeURIComponent(id)}`) as Promise<DirectoryProfile>,
-    getPresence: (id: string) => call(`/presence/${encodeURIComponent(id)}`, { cache: "no-store" }) as Promise<{ status: PresenceStatus; availability_status: "available" | "away" }>,
-    createSession: (id: string, mode: CallMode) => call("/sessions", { method: "POST", body: JSON.stringify({ professional_id: id, session_type: mode }) }) as Promise<SessionResult>,
+    getPresence: (id: string) => call(`/presence/${encodeURIComponent(id)}`) as Promise<{ status: PresenceStatus }>,
+    createSession: (id: string, mode: CallMode, durationMinutes: number) => call("/sessions", { method: "POST", body: JSON.stringify({ professional_id: id, session_type: mode, duration_minutes: durationMinutes }) }) as Promise<SessionResult>,
     getSession: (id: string) => call(`/sessions/${encodeURIComponent(id)}`) as Promise<LiveSession>,
+    createPayment: (sessionId: string, phone: string, idempotencyKey: string) => call(`/sessions/${encodeURIComponent(sessionId)}/payments`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ customer_phone: phone }),
+    }) as Promise<CashfreeOrder>,
+    getSessionPayments: (sessionId: string) => call(`/sessions/${encodeURIComponent(sessionId)}/payments`) as Promise<{ items: SessionPayment[] }>,
+    verifySessionPayment: (sessionId: string, paymentId: string) => call(`/sessions/${encodeURIComponent(sessionId)}/payments/${encodeURIComponent(paymentId)}/verify`, { method: "POST" }) as Promise<SessionPayment>,
     listSessions: (cursor?: string, requestedOnly = false) => {
       const query = new URLSearchParams({ limit: "100" });
       if (cursor) query.set("cursor", cursor);

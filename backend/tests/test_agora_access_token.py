@@ -92,12 +92,28 @@ class AgoraAudioTokenTests(unittest.TestCase):
             (1, [(1, 3600), (2, 3600), (3, 3600)]),
         )
 
+    def test_short_lifetimes_are_supported_at_the_paid_session_boundary(self):
+        for ttl_seconds in (1, 59, 60):
+            with self.subTest(ttl_seconds=ttl_seconds):
+                token = build_audio_only_token(
+                    APP_ID,
+                    APP_CERTIFICATE,
+                    "voice-channel",
+                    "firebase-user",
+                    ttl_seconds,
+                )
+                self.assertEqual(
+                    self.privileges(token),
+                    (1, [(1, ttl_seconds), (2, ttl_seconds)]),
+                )
+
     def test_rejects_bad_credentials_channel_uid_and_ttl(self):
         invalid_inputs = [
             ("bad", APP_CERTIFICATE, "channel", "user", 3600),
             (APP_ID, "bad", "channel", "user", 3600),
             (APP_ID, APP_CERTIFICATE, "", "user", 3600),
-            (APP_ID, APP_CERTIFICATE, "channel", "user", 59),
+            (APP_ID, APP_CERTIFICATE, "channel", "user", 0),
+            (APP_ID, APP_CERTIFICATE, "channel", "user", 86401),
         ]
         for args in invalid_inputs:
             with self.subTest(args=args), self.assertRaises(ValueError):

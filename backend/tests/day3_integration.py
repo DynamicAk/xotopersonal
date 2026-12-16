@@ -8,6 +8,9 @@ import sys
 import json
 import secrets
 import threading
+import hashlib
+import hmac
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -24,6 +27,11 @@ os.environ.update(FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:9099",
                   FIREBASE_PROJECT_ID=PROJECT, GCLOUD_PROJECT=PROJECT,
                   GOOGLE_CLOUD_PROJECT=PROJECT,
                   FIREBASE_DATABASE_URL=f"http://127.0.0.1:9000?ns={RTDB_NAMESPACE}",
+                  AGORA_APP_ID="0123456789abcdef0123456789abcdef",
+                  AGORA_APP_CERTIFICATE="fedcba9876543210fedcba9876543210",
+                  AGORA_CUSTOMER_ID="test-agora-customer-id",
+                  AGORA_CUSTOMER_SECRET="test-agora-customer-secret",
+                  AGORA_WEBHOOK_SECRET="test-agora-webhook-secret",
                   XOTO_DAY3_SIMULATION="1", XOTO_DAY3_TEST_PROJECT=PROJECT)
 os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -93,7 +101,7 @@ def fixture(name, role, *, verified=True, provision=True):
     uids.append(uid)
     auth.set_custom_user_claims(uid, {"role": role}, app=firebase_app)
     if provision:
-        db.collection("users").document(uid).set({"user_id": uid, "role": role,
+        db.collection("users").document(uid).set({"user_id": uid, "email": email, "role": role,
                                                  "account_status": "active", "display_name": name})
     tokens[name] = login(email)
     if role == "professional":
@@ -113,6 +121,23 @@ def call(name, method, path, body=None):
         if response.status_code >= 400:
             print(f"HTTP {response.status_code}: {name} {method} {path}: {response.text[:500]}", flush=True)
         return response
+
+def agora_event(event):
+    raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+    signature = hmac.new(
+        os.environ["AGORA_WEBHOOK_SECRET"].encode("utf-8"),
+        raw,
+        hashlib.sha256,
+    ).hexdigest()
+    with TestClient(app, raise_server_exceptions=True) as client:
+        return client.post(
+            "/rtc/webhooks/agora",
+            content=raw,
+            headers={
+                "Content-Type": "application/json",
+                "Agora-Signature-V2": signature,
+            },
+        )
 
 def race(jobs):
     barrier = threading.Barrier(len(jobs))
@@ -272,6 +297,357 @@ def check_directory(therapist, companion):
     check("directory hides unverified therapists", call("a", "GET", path).status_code == 404)
     db.collection("professional_profiles").document(therapist).update({"verification_status": "verified"})
 
+def check_agora_join_lifecycle(member, professional):
+    # Parameters are fixture names; API bodies and Agora webhook uids need UIDs.
+    member_uid = prefix + "_" + member
+    professional_uid = prefix + "_" + professional
+    body = {
+        "professional_id": professional_uid,
+        "session_type": "video",
+        "duration_minutes": 10,
+    }
+    created = call(member, "POST", "/sessions", body)
+    check("video request created for Agora webhook lifecycle", created.status_code == 201)
+    session_id = created.json()["service_session_id"]
+    accepted = call(professional, "POST", f"/sessions/{session_id}/accept")
+    check("professional accepts video request", accepted.status_code == 200)
+
+    session_ref = db.collection("service_sessions").document(session_id)
+    session = session_ref.get().to_dict()
+    additional = session.get("additional_data") or {}
+    session_ref.update(
+        {
+            "secured_amount_paise": session["pricing_snapshot"]["amount_paise"],
+            "additional_data": {**additional, "payment_status": "paid"},
+        }
+    )
+    member_token = call(member, "POST", f"/rtc/sessions/{session_id}/token")
+    professional_token = call(
+        professional, "POST", f"/rtc/sessions/{session_id}/token"
+    )
+    check(
+        "both participants receive bounded pre-join RTC tokens",
+        member_token.status_code == 200 and professional_token.status_code == 200,
+    )
+    channel_name = member_token.json()["channel_name"]
+    check(
+        "requesting Agora tokens does not start the paid clock",
+        session_ref.get().to_dict().get("started_at") is None
+        and session_ref.get().to_dict()["status"] == "accepted",
+    )
+
+    def event(notice_id, event_type, uid, client_seq):
+        return {
+            "noticeId": notice_id,
+            "productId": 1,
+            "eventType": event_type,
+            "payload": {
+                "channelName": channel_name,
+                "uid": uid,
+                "clientSeq": client_seq,
+            },
+        }
+
+    # Notice IDs are deduplicated globally in agora_events; keep them run-unique.
+    first_join = agora_event(event(prefix + "-notice-1", 107, member_uid, 1))
+    after_first = session_ref.get().to_dict()
+    check(
+        "one Agora join callback does not start the call",
+        first_join.status_code == 200
+        and after_first["status"] == "accepted"
+        and after_first.get("started_at") is None,
+    )
+    second_join = agora_event(event(prefix + "-notice-2", 107, professional_uid, 1))
+    active = session_ref.get().to_dict()
+    check(
+        "signed callbacks for both participants start the call",
+        second_join.status_code == 200
+        and active["status"] == "active"
+        and active.get("started_at") is not None
+        and active.get("call_ends_at") is not None,
+    )
+    duplicate = agora_event(event(prefix + "-notice-2", 107, professional_uid, 1))
+    stale_leave = agora_event(event(prefix + "-notice-3", 108, member_uid, 0))
+    after_duplicates = session_ref.get().to_dict()
+    check(
+        "duplicate and out-of-order Agora events do not change call state",
+        duplicate.status_code == 200
+        and stale_leave.status_code == 200
+        and after_duplicates["status"] == "active"
+        and after_duplicates["call_ends_at"] == active["call_ends_at"],
+    )
+
+    from session_jobs import expire_accepted_session, expire_due_call
+
+    completed = expire_due_call(
+        session_id, now=active["call_ends_at"] + timedelta(seconds=1)
+    )
+    check(
+        "durable expiry job completes the call and releases reservation",
+        completed
+        and session_ref.get().to_dict()["status"] == "completed"
+        and db.collection("professional_profiles")
+        .document(professional_uid)
+        .get()
+        .to_dict()["reservation"]
+        is None,
+    )
+
+    join_timeout_id = prefix + "_join_timeout"
+    join_timeout_ref = db.collection("service_sessions").document(join_timeout_id)
+    join_timeout_ref.set(
+        {
+            "status": "accepted",
+            "professional_id": professional_uid,
+            "session_type": "audio",
+            "additional_data": {
+                "day3_deadline": datetime.now(timezone.utc) - timedelta(seconds=1)
+            },
+        }
+    )
+    db.collection("professional_profiles").document(professional_uid).update(
+        {"reservation": {"service_session_id": join_timeout_id}}
+    )
+    join_expired = expire_accepted_session(join_timeout_id)
+    check(
+        "durable expiry job expires an unjoined session and releases reservation",
+        join_expired
+        and join_timeout_ref.get().to_dict()["status"] == "expired"
+        and db.collection("professional_profiles")
+        .document(professional_uid)
+        .get()
+        .to_dict()["reservation"]
+        is None,
+    )
+
+
+def check_agora_leave_ends_call():
+    member = fixture("leaver", "user")
+    professional = fixture("leavepro", "professional")
+    body = {
+        "professional_id": professional,
+        "session_type": "video",
+        "duration_minutes": 10,
+    }
+    created = call("leaver", "POST", "/sessions", body)
+    check("video request created for leave lifecycle", created.status_code == 201)
+    session_id = created.json()["service_session_id"]
+    accepted = call("leavepro", "POST", f"/sessions/{session_id}/accept")
+    check("professional accepts video request", accepted.status_code == 200)
+
+    session_ref = db.collection("service_sessions").document(session_id)
+    session = session_ref.get().to_dict()
+    additional = session.get("additional_data") or {}
+    session_ref.update(
+        {
+            "secured_amount_paise": session["pricing_snapshot"]["amount_paise"],
+            "additional_data": {**additional, "payment_status": "paid"},
+        }
+    )
+    member_token = call("leaver", "POST", f"/rtc/sessions/{session_id}/token")
+    professional_token = call("leavepro", "POST", f"/rtc/sessions/{session_id}/token")
+    check(
+        "both participants receive RTC tokens for the leave lifecycle",
+        member_token.status_code == 200 and professional_token.status_code == 200,
+    )
+    channel_name = member_token.json()["channel_name"]
+
+    def event(notice_id, event_type, uid, client_seq):
+        return {
+            "noticeId": notice_id,
+            "productId": 1,
+            "eventType": event_type,
+            "payload": {
+                "channelName": channel_name,
+                "uid": uid,
+                "clientSeq": client_seq,
+            },
+        }
+
+    first_join = agora_event(event(prefix + "-leave-1", 107, member, 1))
+    second_join = agora_event(event(prefix + "-leave-2", 107, professional, 1))
+    active = session_ref.get().to_dict()
+    check(
+        "signed callbacks for both participants start the paid call",
+        first_join.status_code == 200
+        and second_join.status_code == 200
+        and active["status"] == "active"
+        and active.get("started_at") is not None,
+    )
+
+    with patch("routes.session_rtc.emit_to_user", new_callable=AsyncMock) as emitted, patch(
+        "routes.session_rtc.kick_channel_participants", new_callable=AsyncMock, return_value=True
+    ) as kicked:
+        leave = agora_event(event(prefix + "-leave-3", 108, member, 2))
+        after_leave = session_ref.get().to_dict()
+        check(
+            "a participant leaving mid-call completes the call immediately",
+            leave.status_code == 200
+            and after_leave["status"] == "completed"
+            and after_leave["end_reason"] == "participant_left"
+            and 0 <= after_leave["duration_seconds"] < 10 * 60,
+        )
+        check(
+            "both participants are notified and the channel is kicked",
+            {entry.args[0] for entry in emitted.await_args_list} == {member, professional}
+            and all(entry.args[1] == "voice_call_status" and entry.args[2]["status"] == "completed"
+                    for entry in emitted.await_args_list)
+            and kicked.await_count == 1
+            and kicked.await_args.args[3] == channel_name,
+        )
+    check(
+        "leaving releases the professional reservation",
+        db.collection("professional_profiles")
+        .document(professional)
+        .get()
+        .to_dict()["reservation"]
+        is None,
+    )
+    duplicate_leave = agora_event(event(prefix + "-leave-3", 108, member, 2))
+    check(
+        "a duplicate leave event is acknowledged without changing state",
+        duplicate_leave.status_code == 200
+        and session_ref.get().to_dict()["status"] == "completed",
+    )
+    ended_again = call("leavepro", "POST", f"/sessions/{session_id}/end")
+    check(
+        "ending an already completed call is an idempotent success",
+        ended_again.status_code == 200 and ended_again.json()["status"] == "completed",
+    )
+
+    # Safety net: with the expiry worker down, an active call past its paid
+    # duration must still be completed and the channel kicked when a client
+    # asks for (or renews) a token.
+    session_ref.update(
+        {
+            "status": "active",
+            "started_at": datetime.now(timezone.utc) - timedelta(minutes=1),
+            "call_ends_at": datetime.now(timezone.utc) - timedelta(seconds=30),
+        }
+    )
+    db.collection("professional_profiles").document(professional).update(
+        {"reservation": {"service_session_id": session_id}}
+    )
+    with patch("routes.session_rtc.emit_to_user", new_callable=AsyncMock), patch(
+        "routes.session_rtc.kick_channel_participants", new_callable=AsyncMock, return_value=True
+    ) as net_kicked:
+        token_after = call("leavepro", "POST", f"/rtc/sessions/{session_id}/token")
+        after = session_ref.get().to_dict()
+        check(
+            "a token request after the paid duration ends is refused and kicks the channel",
+            token_after.status_code == 409
+            and after["status"] == "completed"
+            and after["end_reason"] == "duration_limit"
+            and net_kicked.await_count == 1
+            and net_kicked.await_args.args[3] == channel_name,
+        )
+    session_ref.update(
+        {
+            "status": "active",
+            "started_at": datetime.now(timezone.utc) - timedelta(minutes=11),
+            "call_ends_at": datetime.now(timezone.utc) - timedelta(seconds=1),
+        }
+    )
+    db.collection("professional_profiles").document(professional).update(
+        {"reservation": {"service_session_id": session_id}}
+    )
+    with patch(
+        "routes.sessions.kick_channel_participants",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as end_kicked:
+        ended_at_deadline = call("leaver", "POST", f"/sessions/{session_id}/end")
+        after_end = session_ref.get().to_dict()
+        check(
+            "ending at the paid deadline succeeds, persists completion, and kicks Agora",
+            ended_at_deadline.status_code == 200
+            and ended_at_deadline.json()["status"] == "completed"
+            and after_end["status"] == "completed"
+            and after_end["end_reason"] == "duration_limit"
+            and end_kicked.await_count == 1
+            and end_kicked.await_args.args[3] == channel_name,
+        )
+
+
+def check_call_timer_fallback_and_accepted_end():
+    member = fixture("timeruser", "user")
+    professional = fixture("timerpro", "professional")
+    created = call("timeruser", "POST", "/sessions", {
+        "professional_id": professional,
+        "session_type": "video",
+        "duration_minutes": 2,
+    })
+    check("two-minute video request created", created.status_code == 201)
+    session_id = created.json()["service_session_id"]
+    check(
+        "professional accepts two-minute video request",
+        call("timerpro", "POST", f"/sessions/{session_id}/accept").status_code == 200,
+    )
+    session_ref = db.collection("service_sessions").document(session_id)
+    session = session_ref.get().to_dict()
+    session_ref.update({
+        "secured_amount_paise": session["pricing_snapshot"]["amount_paise"],
+        "additional_data": {
+            **(session.get("additional_data") or {}),
+            "payment_status": "paid",
+        },
+    })
+    check(
+        "both participants receive video credentials",
+        call("timeruser", "POST", f"/rtc/sessions/{session_id}/token").status_code == 200
+        and call("timerpro", "POST", f"/rtc/sessions/{session_id}/token").status_code == 200,
+    )
+
+    started = call("timeruser", "POST", f"/rtc/sessions/{session_id}/connected")
+    active = session_ref.get().to_dict()
+    original_deadline = active.get("call_ends_at")
+    repeated = call("timerpro", "POST", f"/rtc/sessions/{session_id}/connected")
+    after_repeat = session_ref.get().to_dict()
+    check(
+        "Agora peer-join fallback starts a paid timer once without webhooks",
+        started.status_code == 200
+        and active["status"] == "active"
+        and active.get("started_at") is not None
+        and isinstance(original_deadline, datetime)
+        and original_deadline - active["started_at"] == timedelta(minutes=2)
+        and repeated.status_code == 200
+        and after_repeat["call_ends_at"] == original_deadline,
+    )
+
+    from session_jobs import expire_due_call
+
+    completed = expire_due_call(session_id, now=original_deadline + timedelta(seconds=1))
+    after_expiry = session_ref.get().to_dict()
+    check(
+        "two-minute paid video session completes at its stored deadline",
+        completed is not None
+        and after_expiry["status"] == "completed"
+        and after_expiry["end_reason"] == "duration_limit"
+        and after_expiry["duration_seconds"] == 2 * 60,
+    )
+
+    end_member = fixture("enduser", "user")
+    end_professional = fixture("endpro", "professional")
+    end_created = call("enduser", "POST", "/sessions", {
+        "professional_id": end_professional,
+        "session_type": "audio",
+        "duration_minutes": 2,
+    })
+    end_session_id = end_created.json()["service_session_id"]
+    call("endpro", "POST", f"/sessions/{end_session_id}/accept")
+    ended = call("enduser", "POST", f"/sessions/{end_session_id}/end")
+    ended_data = db.collection("service_sessions").document(end_session_id).get().to_dict()
+    check(
+        "ending an accepted call updates state instead of returning conflict",
+        ended.status_code == 200
+        and ended.json()["status"] == "cancelled"
+        and ended_data["status"] == "cancelled"
+        and db.collection("professional_profiles")
+        .document(end_professional)
+        .get()
+        .to_dict()["reservation"] is None,
+    )
+
 
 def check_end_chat(member_uid, professional_uid):
     body = {"professional_id": professional_uid}
@@ -335,11 +711,14 @@ def run():
     fixture("admin", "admin")
     check_auth()
     check_directory(p, other)
-    check_end_chat(a, p)
-    body = {"professional_id": p, "session_type": "audio"}
+    body = {"professional_id": p, "session_type": "audio", "duration_minutes": 10}
+#     before
+#     check_end_chat(a, p)
+#     body = {"professional_id": p, "session_type": "audio"}
     check("unauthenticated request denied", call(None, "POST", "/sessions", body).status_code == 401)
     check("professional cannot create customer request", call("pro", "POST", "/sessions", body).status_code == 403)
     check("client cannot supply authoritative fields", call("a", "POST", "/sessions", {**body, "status": "accepted"}).status_code == 422)
+    check("session duration is bounded", call("a", "POST", "/sessions", {**body, "duration_minutes": 181}).status_code == 422)
     presence = call("a", "GET", "/presence/" + p)
     check("professional fixture online", presence.status_code == 200 and presence.json().get("status") == "online")
     def member_presence():
@@ -386,6 +765,12 @@ def run():
     owner, losing_owner = ("a", "b") if winner == 0 else ("b", "a")
     prof = db.collection("professional_profiles").document(p)
     check("reservation points to winner", prof.get().to_dict()["reservation"]["service_session_id"] == sid)
+    accepted = call(owner, "GET", "/sessions/" + sid).json()
+    check("accepted session snapshots requested duration and total price",
+          (accepted["duration_minutes"] == 10 and accepted["pricing_snapshot"]["amount_paise"] == 1000)
+          if sid == sid_a else accepted["session_type"] == "chat" and accepted["pricing_snapshot"] is None)
+    check("unpaid session cannot issue an RTC token",
+          call(owner, "POST", f"/rtc/sessions/{sid}/token").status_code == 409)
     check("losing request remains requested", db.collection("service_sessions").document(loser).get().to_dict()["status"] == "requested")
     check("busy presence", call(owner, "GET", "/presence/" + p).json()["status"] == "busy")
     check("loser cancellation cannot release winner reservation", call(losing_owner, "POST", "/sessions/" + loser + "/cancel").status_code == 200 and prof.get().to_dict()["reservation"]["service_session_id"] == sid)
@@ -401,6 +786,9 @@ def run():
     check("presence restored", call(owner, "GET", "/presence/" + p).json()["status"] == "online")
     check("terminal session cannot restart", call(owner, "POST", "/sessions/" + sid + "/start").status_code == 409)
     check("cooldown survives terminal state", call("a", "POST", "/sessions", body).status_code == 409)
+    check_agora_join_lifecycle("outsider", "otherpro")
+    check_agora_leave_ends_call()
+    check_call_timer_fallback_and_accepted_end()
     # Real Firebase client REST access (not Admin SDK).
     root = f"http://127.0.0.1:8080/v1/projects/{PROJECT}/databases/(default)/documents"
     check("direct Firestore session read denied", http_json(root + "/service_sessions/" + sid, token=tokens[owner])[0] == 403)

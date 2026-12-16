@@ -30,7 +30,7 @@ export default function ProfileSetup() {
         leaving.current = true;
         finishProfileSetup(saved.uid);
         const next = new URLSearchParams(window.location.search).get("next");
-        router.replace(next && /^\/account\/apply(?:\/(?:professional|companion))?$/.test(next) ? next : "/welcome");
+        router.replace(next && /^\/account\/apply(?:\/(?:professional|companion))?$/.test(next) ? next : "/therapy/home");
       }} />
     )}
   </main>;

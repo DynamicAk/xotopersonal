@@ -21,6 +21,19 @@ export interface VoiceCallSession {
   client_name_snapshot: string | null;
   professional_name_snapshot: string | null;
   requester_name?: string;
+  duration_minutes?: number | null;
+  payment_status?: "pending" | "paid" | "failed" | "expired" | "refund_pending" | "refunded" | null;
+  refund_manual_review?: boolean;
+  pricing_snapshot?: {
+    amount_paise: number;
+    unit_amount_paise: number;
+    duration_minutes: number;
+    currency: "INR";
+    model: "per_minute" | "fixed_price";
+  } | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  call_ends_at?: string | null;
 }
 
 const API_URL = (
@@ -81,14 +94,19 @@ export async function getVoiceCallSession(sessionId: string): Promise<VoiceCallS
   return body;
 }
 
+export async function confirmVoiceCallConnected(sessionId: string): Promise<void> {
+  await request(`/rtc/sessions/${encodeURIComponent(sessionId)}/connected`, { method: "POST" });
+}
+
 export async function requestServiceCall(
   professionalId: string,
   sessionType: "audio" | "video",
+  durationMinutes: number,
 ): Promise<VoiceCallSession> {
   if (!professionalId.trim()) throw new Error("Choose a professional before requesting a call.");
   const body = await request("/sessions", {
     method: "POST",
-    body: JSON.stringify({ professional_id: professionalId, session_type: sessionType }),
+    body: JSON.stringify({ professional_id: professionalId, session_type: sessionType, duration_minutes: durationMinutes }),
   });
   if (!isRecord(body) || typeof body.service_session_id !== "string") {
     throw new Error("The voice service returned an invalid session.");
@@ -96,8 +114,8 @@ export async function requestServiceCall(
   return getVoiceCallSession(body.service_session_id);
 }
 
-export async function requestVoiceCall(professionalId: string): Promise<VoiceCallSession> {
-  return requestServiceCall(professionalId, "audio");
+export async function requestVoiceCall(professionalId: string, durationMinutes: number): Promise<VoiceCallSession> {
+  return requestServiceCall(professionalId, "audio", durationMinutes);
 }
 
 export async function listVoiceCallRequests(): Promise<VoiceCallSession[]> {

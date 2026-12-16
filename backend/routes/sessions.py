@@ -1,16 +1,19 @@
 """Day 3: instant session requests and participant-only reads."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import json
+import logging
+import os
 import random
 import time
 from threading import RLock
 from google.api_core.exceptions import Aborted
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, StrictInt
 from firebase_admin import firestore
 from firebase import db
+from agora_webhook_utils import kick_channel_participants
 from routes.auth import current_user, require_roles
 from routes.presence import get_presence
 from routes.professionals import approved
@@ -22,6 +25,7 @@ router = APIRouter(prefix="/sessions", tags=["Service Sessions"])
 sessions = db.collection("service_sessions")
 users = db.collection("users")
 profiles = db.collection("professional_profiles")
+logger = logging.getLogger(__name__)
 
 # Bound memory usage and reduce same-worker lock contention. Firestore remains
 # the authoritative cross-worker reservation and duplicate-request guard.
@@ -47,6 +51,7 @@ class SessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     professional_id: str = Field(min_length=1, max_length=128)
     session_type: Literal["chat", "audio", "video"]
+    duration_minutes: StrictInt | None = Field(default=None, ge=1, le=180)
 
 
 def valid_id(value):
@@ -101,7 +106,9 @@ def create_request(body, user):
         if body.session_type != "chat" and profile.get(body.session_type + "_call_enabled") is not True:
             raise HTTPException(409, "Requested call type is not enabled")
         if body.session_type != "chat":
-            price_snapshot(profile, body.session_type)
+            if body.duration_minutes is None:
+                raise HTTPException(422, "Session duration is required")
+            price_snapshot(profile, body.session_type, body.duration_minutes)
         now = datetime.now(timezone.utc)
         previous = gate.get(transaction=transaction).to_dict() or {}
         if request_blocked(previous.get("retry_at"), now):
@@ -116,6 +123,7 @@ def create_request(body, user):
         data = {
             "service_session_id": ref.id, "client_id": uid, "professional_id": pid,
             "conversation_id": None, "session_type": body.session_type,
+            "duration_minutes": body.duration_minutes,
             "requested_at": firestore.SERVER_TIMESTAMP,
             "request_expires_at": now + REQUEST_TTL,
             "status": "requested", "duration_seconds": 0,
@@ -150,9 +158,13 @@ def create_request(body, user):
 def projection(data):
     fields = ("service_session_id", "client_id", "professional_id", "session_type",
               "status", "requested_at", "request_expires_at", "accepted_at",
-              "started_at", "ended_at", "duration_seconds", "end_reason", "pricing_snapshot",
-              "client_name_snapshot", "professional_name_snapshot")
+              "started_at", "ended_at", "call_ends_at", "duration_seconds", "end_reason", "pricing_snapshot",
+              "client_name_snapshot", "professional_name_snapshot", "duration_minutes",
+              "secured_amount_paise")
     result = {key: data.get(key) for key in fields}
+    additional = data.get("additional_data") or {}
+    result["payment_status"] = additional.get("payment_status")
+    result["refund_manual_review"] = additional.get("refund_manual_review") is True
     for key in ("client_name_snapshot", "professional_name_snapshot"):
         if not isinstance(result[key], str):
             result[key] = None
@@ -169,10 +181,55 @@ def actor_for(data, user):
 
 
 def expire_write(transaction, ref, data, profile_ref, profile):
-    status = "failed" if data["status"] == "active" else "expired"
+    paid_call_ended = (
+        data["status"] == "active"
+        and data.get("meeting_provider") == "agora"
+        and type(data.get("duration_minutes")) is int
+        and data["duration_minutes"] > 0
+    )
+    status = ("completed" if paid_call_ended else "failed") if data["status"] == "active" else "expired"
     changes = {"status": status, "ended_at": firestore.SERVER_TIMESTAMP,
-               "end_reason": "development_timeout" if status == "failed" else "timeout",
+               "end_reason": "duration_limit" if paid_call_ended else "development_timeout" if status == "failed" else "timeout",
                "updated_at": firestore.SERVER_TIMESTAMP}
+    if paid_call_ended:
+        changes["duration_seconds"] = data["duration_minutes"] * 60
+    additional = data.get("additional_data") or {}
+    payment_id = additional.get("initial_payment_id")
+    if status == "expired" and isinstance(payment_id, str):
+        payment_ref = db.collection("payments").document(payment_id)
+        payment_snapshot = payment_ref.get(transaction=transaction)
+        payment = payment_snapshot.to_dict() or {}
+        payment_status = payment.get("payment_status")
+        if payment_snapshot.exists and payment_status in {"paid", "refund_pending"}:
+            changes["additional_data"] = {
+                **additional,
+                "payment_status": "refund_pending",
+                "refund_manual_review": payment.get("refund_manual_review") is True,
+            }
+            if payment_status == "paid":
+                transaction.update(payment_ref, {
+                    "payment_status": "refund_pending",
+                    "refund_amount_paise": (
+                        payment.get("captured_amount_paise") or payment.get("amount")
+                    ),
+                    "refund_reason": "accepted_session_expired",
+                    "refund_next_attempt_at": firestore.SERVER_TIMESTAMP,
+                    "refund_manual_review": False,
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+        elif payment_snapshot.exists and payment_status == "refunded":
+            changes["additional_data"] = {
+                **additional,
+                "payment_status": "refunded",
+                "refund_manual_review": False,
+            }
+        elif payment_snapshot.exists and additional.get("payment_status") == "paid":
+            logger.error(
+                "Paid payment could not be queued for refund on session expiry: session_id=%s payment_id=%s payment_status=%s",
+                ref.id,
+                payment_id,
+                payment_status,
+            )
     transaction.update(ref, changes)
     if matching_reservation(profile, ref.id):
         transaction.update(profile_ref, {"reservation": None, "updated_at": firestore.SERVER_TIMESTAMP})
@@ -213,9 +270,16 @@ def read_session(session_id, user):
             expire_write(transaction, ref, data, p, profile)
             return True
         return False
-    run_transaction(read)
+    expired_session = run_transaction(read)
     data = ref.get().to_dict()
     actor_for(data, user)
+    if expired_session:
+        logger.info(
+            "Session expired during participant read: session_id=%s status=%s end_reason=%s",
+            ref.id,
+            data.get("status"),
+            data.get("end_reason"),
+        )
     return projection(data)
 
 
@@ -251,13 +315,20 @@ def get_session(session_id: str, user=Depends(current_user)):
     return read_session(session_id, user)
 
 
-def price_snapshot(profile, mode):
+def price_snapshot(profile, mode, duration_minutes):
     model = profile.get("pricing_model")
     field = mode + ("_price_per_minute" if model == "per_minute" else "_fixed_price")
     amount = profile.get(field)
     if model not in ("per_minute", "fixed_price") or type(amount) is not int or amount < 0 or profile.get("currency") != "INR":
         raise HTTPException(409, "Configure a valid call price; bidding is not implemented")
-    return {"model": model, "mode": mode, "amount_paise": amount, "currency": "INR"}
+    return {
+        "model": model,
+        "mode": mode,
+        "unit_amount_paise": amount,
+        "amount_paise": amount * duration_minutes if model == "per_minute" else amount,
+        "duration_minutes": duration_minutes,
+        "currency": "INR",
+    }
 
 
 def mutate(session_id, action, user, simulate=False):
@@ -291,10 +362,80 @@ def mutate_locked(session_id, action, user, simulate=False):
         pro = users.document(data["professional_id"]).get(transaction=transaction).to_dict() or {}
         now = datetime.now(timezone.utc)
         if expired(data, now):
-            expire_write(transaction, ref, data, p, profile)
+            expired_status = expire_write(transaction, ref, data, p, profile)
+            if action == "end":
+                return expired_status
             return "expired"
+        if (
+            action == "end"
+            and data.get("status") == "accepted"
+            and data.get("session_type") in {"audio", "video"}
+        ):
+            additional = data.get("additional_data") or {}
+            payment_status = additional.get("payment_status")
+            status = "completed" if payment_status == "paid" else "cancelled"
+            changes = {
+                "status": status,
+                "ended_at": firestore.SERVER_TIMESTAMP,
+                "duration_seconds": 0,
+                "end_reason": "ended_before_connect",
+                "updated_at": firestore.SERVER_TIMESTAMP,
+            }
+            if payment_status == "paid":
+                payment_id = additional.get("initial_payment_id")
+                if isinstance(payment_id, str):
+                    payment_ref = db.collection("payments").document(payment_id)
+                    payment_snapshot = payment_ref.get(transaction=transaction)
+                    payment = payment_snapshot.to_dict() or {}
+                    if not payment_snapshot.exists:
+                        raise HTTPException(
+                            503,
+                            "Paid session refund record is unavailable",
+                        )
+                    if payment.get("payment_status") == "paid":
+                        changes["additional_data"] = {
+                            **additional,
+                            "payment_status": "refund_pending",
+                            "refund_manual_review": payment.get("refund_manual_review") is True,
+                        }
+                        transaction.update(payment_ref, {
+                            "payment_status": "refund_pending",
+                            "refund_amount_paise": (
+                                payment.get("captured_amount_paise")
+                                or payment.get("amount")
+                            ),
+                            "refund_reason": "call_ended_before_connect",
+                            "refund_next_attempt_at": firestore.SERVER_TIMESTAMP,
+                            "refund_manual_review": False,
+                            "updated_at": firestore.SERVER_TIMESTAMP,
+                        })
+                    elif payment.get("payment_status") in {"refund_pending", "refunded"}:
+                        changes["additional_data"] = {
+                            **additional,
+                            "payment_status": payment["payment_status"],
+                            "refund_manual_review": payment.get("refund_manual_review") is True,
+                        }
+                    else:
+                        raise HTTPException(
+                            503,
+                            "Paid session refund could not be queued",
+                        )
+            transaction.update(ref, changes)
+            if matching_reservation(profile, session_id):
+                transaction.update(p, {
+                    "reservation": None,
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+            return status
+        # A paid Agora call can be completed by the leave webhook or the
+        # expiry worker while an end request is in flight; ending an
+        # already completed call is a no-op success, not a conflict.
+        if action == "end" and data.get("status") == "completed":
+            return "completed"
         if not transition_allowed(data["status"], action, actor):
             raise HTTPException(409, "Invalid session state or action")
+        if action == "cancel" and (data.get("additional_data") or {}).get("payment_status") == "paid":
+            raise HTTPException(409, "A paid session cannot be cancelled; contact support")
         changes = {"updated_at": firestore.SERVER_TIMESTAMP}
         if action in ("accept", "start"):
             if client.get("role") != "user" or client.get("account_status") != "active" or pro.get("role") != "professional" or pro.get("account_status") != "active" or not approved(profile):
@@ -309,13 +450,13 @@ def mutate_locked(session_id, action, user, simulate=False):
                 raise HTTPException(409, "Call type disabled")
             deadline = now + ACCEPT_TTL
             changes.update(status="accepted", accepted_at=firestore.SERVER_TIMESTAMP,
-                           pricing_snapshot=None if mode == "chat" else price_snapshot(profile, mode),
+                           pricing_snapshot=None if mode == "chat" else price_snapshot(profile, mode, data["duration_minutes"]),
                            additional_data={**data.get("additional_data", {}), "day3_deadline": deadline})
             transaction.update(p, {"reservation": {"service_session_id": session_id, "expires_at": deadline},
                                    "updated_at": firestore.SERVER_TIMESTAMP})
         elif action == "start":
             if not simulate:
-                raise HTTPException(409, "Verified funding and provider connection required; Day 4 integration pending")
+                raise HTTPException(409, "Verified funding and provider connection are required")
             if not matching_reservation(profile, session_id):
                 raise HTTPException(409, "Reservation missing")
             deadline = now + SIMULATION_TTL
@@ -336,6 +477,10 @@ def mutate_locked(session_id, action, user, simulate=False):
                 changes["duration_seconds"] = max(
                     0, int((now - data["started_at"]).total_seconds())
                 )
+                if type(data.get("duration_minutes")) is int:
+                    changes["duration_seconds"] = min(
+                        changes["duration_seconds"], data["duration_minutes"] * 60
+                    )
             changes.update(status={"reject": "rejected", "cancel": "cancelled", "end": "completed"}[action],
                            ended_at=firestore.SERVER_TIMESTAMP, end_reason=action + "_by_" + actor)
             # No provider connection occurred in the simulator; connected seconds and charges remain zero.
@@ -344,7 +489,7 @@ def mutate_locked(session_id, action, user, simulate=False):
         transaction.update(ref, changes)
         return changes["status"]
     status = run_transaction(change)
-    if status == "expired":
+    if status == "expired" and action != "end":
         raise HTTPException(409, "Session expired")
     return {"service_session_id": session_id, "status": status}
 
@@ -385,4 +530,31 @@ def start_session(session_id: str, request: Request, user=Depends(require_roles(
 async def end_session(session_id: str, user=Depends(current_user)):
     result = mutate(session_id, "end", user)
     await notify_session_participants(session_id, result["status"])
+    session = sessions.document(session_id).get().to_dict() or {}
+    logger.info(
+        "Call ended by participant: session_id=%s status=%s reason=%s duration_seconds=%s",
+        session_id,
+        result["status"],
+        session.get("end_reason"),
+        session.get("duration_seconds"),
+    )
+    if result["status"] in {"completed", "cancelled"}:
+        meeting_ref = session.get("meeting_ref")
+        app_id = os.getenv("AGORA_APP_ID", "").strip()
+        customer_id = os.getenv("AGORA_CUSTOMER_ID", "").strip()
+        customer_secret = os.getenv("AGORA_CUSTOMER_SECRET", "").strip()
+        if session.get("meeting_provider") == "agora" and meeting_ref:
+            if app_id and customer_id and customer_secret:
+                if not await kick_channel_participants(
+                    app_id, customer_id, customer_secret, meeting_ref
+                ):
+                    logger.warning(
+                        "Could not kick Agora channel after session ended: session_id=%s",
+                        session_id,
+                    )
+            else:
+                logger.error(
+                    "Agora credentials are missing; ended call could not be disconnected: session_id=%s",
+                    session_id,
+                )
     return result

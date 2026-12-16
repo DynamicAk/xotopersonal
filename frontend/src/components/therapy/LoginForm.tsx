@@ -11,7 +11,7 @@ import { write } from "@/services/storage";
 import { completeFirebaseLogin, PRO_PHONE, signIn } from "@/services/user";
 import { signOut, type User } from "firebase/auth";
 
-type Props = { onDone: () => void; register?: boolean };
+type Props = { onDone: () => void; register?: boolean; onMode?: (mode: "signin" | "register" | "reset") => void };
 const field = "h-13 w-full rounded-xl border border-input bg-background px-4 text-base font-semibold placeholder:font-medium placeholder:text-muted-foreground";
 const primary = "h-13 w-full rounded-full text-base font-bold hover:bg-primary/90";
 const quiet = "min-h-11 text-sm font-bold text-primary underline underline-offset-4";
@@ -56,7 +56,7 @@ function DemoLogin({ onDone }: Props) {
   );
 }
 
-function EmailLogin({ onDone, register }: Props) {
+function EmailLogin({ onDone, register, onMode }: Props) {
   const online = useOnline();
   const running = useRef(false);
   const [mode, setMode] = useState<"signin" | "register" | "reset">(register ? "register" : "signin");
@@ -69,7 +69,7 @@ function EmailLogin({ onDone, register }: Props) {
   const [needsVerification, setNeedsVerification] = useState(false);
 
   function changeMode(next: typeof mode) {
-    setMode(next); setPassword(""); setError(""); setNotice(""); setNeedsVerification(false);
+    setMode(next); onMode?.(next); setPassword(""); setError(""); setNotice(""); setNeedsVerification(false);
   }
   async function run(action: () => Promise<void>) {
     if (running.current || !online) return;
@@ -107,7 +107,7 @@ function EmailLogin({ onDone, register }: Props) {
   if (checking) return <Loading label="Checking your account" />;
   return (
     <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      <p className="text-[15px] text-muted-foreground">{mode === "reset" ? "Enter your email to reset your password." : mode === "register" ? "Create your Xoto account." : "Xoto is a proof of concept and an initial MVP."}</p>
+      <p className="text-[15px] text-muted-foreground">{mode === "reset" ? "Enter your email to reset your password." : mode === "register" ? "Use Google, or an email address and a password." : "Xoto is a proof of concept and an initial MVP."}</p>
       {mode !== "reset" && <>
         <Button type="button" variant="outline" className={primary} disabled={busy || !online} onClick={() => {
           void run(async () => finish(await googleLogin()));

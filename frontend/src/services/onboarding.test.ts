@@ -86,11 +86,11 @@ test("the title always fits the backend's limit", () => {
   assert.ok(a.title.length >= 1 && a.title.length <= TITLE_MAX);
 });
 
-test("a member who signs in is greeted, unless they were sent somewhere on purpose", () => {
-  assert.equal(memberLanding(null), "/welcome");
+test("a member who signs in lands on Home, unless they were sent somewhere on purpose", () => {
+  assert.equal(memberLanding(null), "/therapy/home");
   assert.equal(memberLanding("/therapy/p/3"), "/therapy/p/3");
-  assert.equal(memberLanding("//evil.example"), "/welcome");
-  assert.equal(memberLanding("https://evil.example"), "/welcome");
+  assert.equal(memberLanding("//evil.example"), "/therapy/home");
+  assert.equal(memberLanding("https://evil.example"), "/therapy/home");
 });
 
 test("a member who chose companions is not shown the professionals list by default", () => {

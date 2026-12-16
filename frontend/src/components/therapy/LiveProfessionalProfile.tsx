@@ -9,7 +9,8 @@ import { CONCERNS } from "@/content/concerns";
 import { ApiError } from "@/services/backend";
 import { getDirectoryProfessional, type DirectoryProfessional } from "@/services/professionals";
 
-export function LiveProfessionalProfile({ id }: { id: string }) {
+/** `embedded` is the profile inside the /people split view: no back link, since the list is beside it, and a second-level heading. */
+export function LiveProfessionalProfile({ id, embedded = false }: { id: string; embedded?: boolean }) {
   const [profile, setProfile] = useState<DirectoryProfessional>();
   const [problem, setProblem] = useState<"missing" | "failed">();
   const [attempt, setAttempt] = useState(0);
@@ -26,9 +27,10 @@ export function LiveProfessionalProfile({ id }: { id: string }) {
   }, [id, attempt]);
 
   const p = profile;
+  const Title = embedded ? "h2" : "h1";
   return (
-    <div className={page}>
-      <Link href="/people" transitionTypes={["nav-back"]} className={textLink}>Back to the list</Link>
+    <div className={embedded ? "space-y-4" : page}>
+      {!embedded && <Link href="/people" transitionTypes={["nav-back"]} className={textLink}>Back to the list</Link>}
       {problem ? (
         <div role="alert">
           <h1 className="text-xl font-semibold">{problem === "missing" ? "This profile is unavailable" : "We couldn’t load this profile"}</h1>
@@ -38,9 +40,9 @@ export function LiveProfessionalProfile({ id }: { id: string }) {
         <>
           <section data-room className="flex items-center gap-4 rounded-3xl bg-pop-sky p-4">
             <StoredPhoto key={p.photoFileId} fileId={p.photoFileId} className="size-20 rounded-full object-cover ring-4 ring-white"
-              fallback={<Avatar id="" className="size-20 ring-4 ring-white" />} />
+              fallback={<Avatar id="" name={p.name} className="size-20 ring-4 ring-white" />} />
             <div className="min-w-0 wrap-anywhere">
-              <h1 className="text-2xl font-semibold">{p.name}</h1>
+              <Title className="text-2xl font-semibold">{p.name}</Title>
               {p.qualification && <p className="text-sm">{p.qualification}</p>}
               {p.registration && <p className="text-sm font-bold">{p.registration}</p>}
             </div>

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { LiveSessionList } from "@/components/therapy/LiveSessionList";
+import { MemberHome } from "@/components/therapy/MemberHome";
+import { MemberSessions } from "@/components/therapy/MemberSessions";
 import { card, cta, Empty, ghost, Loading, page, rupees, textLink } from "@/components/shared/ui";
 import { useClient } from "@/hooks/useClient";
 import { demoAuth } from "@/services/firebase";
@@ -37,14 +38,7 @@ function SignInPrompt() {
 export function TherapyDashboard() {
   if (!useClient()) return <Loading />;
   if (!getUser()) return <div className={page}><SignInPrompt /></div>;
-  if (!demoAuth) return (
-    <div className={page}>
-      <h1 className="text-2xl font-semibold">Your space</h1>
-      <h2 className="text-lg font-semibold">Open requests</h2>
-      <LiveSessionList key={getUser()?.uid} openOnly />
-      <Link className={cta} href="/people">Find a professional</Link>
-    </div>
-  );
+  if (!demoAuth) return <MemberHome uid={getUser()?.uid} />;
   const all = listSessions();
   const next = all.find((s) => UPCOMING.includes(s.state));
   const last = all.find((s) => s.state === "ended");
@@ -63,13 +57,7 @@ export function TherapyDashboard() {
 export function SessionList() {
   if (!useClient()) return <Loading />;
   if (!getUser()) return <div className={page}><SignInPrompt /></div>;
-  if (!demoAuth) return (
-    <div className={page}>
-      <h1 className="text-2xl font-semibold">Sessions</h1>
-      <LiveSessionList key={getUser()?.uid} />
-      <Link className={textLink} href="/people">Find a professional</Link>
-    </div>
-  );
+  if (!demoAuth) return <MemberSessions uid={getUser()?.uid} />;
   const all = listSessions();
   const groups = [
     ["Upcoming", all.filter((s) => UPCOMING.includes(s.state))],

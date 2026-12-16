@@ -1,5 +1,5 @@
 """Pure Day 3 state rules; no Firebase dependency."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 TERMINAL = frozenset(("completed", "cancelled", "rejected", "expired", "failed"))
 REQUEST_TTL = timedelta(seconds=120)
@@ -9,9 +9,18 @@ SIMULATION_TTL = timedelta(minutes=15)
 
 def expired(data, now):
     status = data.get("status")
-    deadline = data.get("request_expires_at") if status == "requested" else data.get("additional_data", {}).get("day3_deadline")
+    additional = data.get("additional_data") or {}
+    if status == "active" and data.get("meeting_provider") == "agora":
+        call_ends_at = data.get("call_ends_at")
+        if isinstance(call_ends_at, datetime):
+            return call_ends_at <= now
+        started_at = data.get("started_at")
+        duration_minutes = data.get("duration_minutes")
+        if isinstance(started_at, datetime) and type(duration_minutes) is int and duration_minutes > 0:
+            return started_at + timedelta(minutes=duration_minutes) <= now
+    deadline = data.get("request_expires_at") if status == "requested" else additional.get("day3_deadline")
     return status in ("requested", "accepted", "active") and deadline is not None and deadline <= now and (
-        status != "active" or data.get("additional_data", {}).get("day3_simulated") is True
+        status != "active" or additional.get("day3_simulated") is True
     )
 
 

@@ -1,5 +1,9 @@
+import logging
 import os
 import socketio
+import time
+import uuid
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,13 +17,21 @@ from routes.professionals import router as professionals_router
 from routes.presence import router as presence_router
 from routes.storage import router as storage_router
 from routes.conversation_routes import conversation_router
+from routes.payments import router as payments_router, webhook_router as payments_webhook_router
 from sockets.conversation_events import register_conversation_events
 from sockets.user_events import register_user_events
 from sockets.chat_events import register_chat_events
 from sockets.manager import configure
 
 
-# Allowed frontend origins
+logger = logging.getLogger("xoto.http")
+runtime_environment = os.getenv("XOTO_ENV", "development").strip().lower()
+if runtime_environment not in {"development", "test", "production"}:
+    raise RuntimeError("XOTO_ENV must be development, test, or production")
+
+configured_origins = os.getenv("ALLOWED_ORIGINS")
+if runtime_environment == "production" and not configured_origins:
+    raise RuntimeError("ALLOWED_ORIGINS must be configured in production")
 allowed_origins = [
     origin.strip().rstrip("/")
     for origin in os.getenv(
@@ -34,6 +46,21 @@ allowed_origins = [
     ).split(",")
     if origin.strip()
 ]
+if not allowed_origins:
+    raise RuntimeError("ALLOWED_ORIGINS must contain at least one origin")
+for origin in allowed_origins:
+    parsed_origin = urlsplit(origin)
+    if (
+        parsed_origin.scheme not in {"http", "https"}
+        or not parsed_origin.netloc
+        or parsed_origin.path
+        or parsed_origin.query
+        or parsed_origin.fragment
+        or parsed_origin.username
+        or parsed_origin.password
+        or (runtime_environment == "production" and parsed_origin.scheme != "https")
+    ):
+        raise RuntimeError("ALLOWED_ORIGINS must contain exact origins; production origins must use HTTPS")
 
 
 # FastAPI initialization
@@ -43,9 +70,44 @@ fastapi_app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
+
+
+@fastapi_app.middleware("http")
+async def log_http_request(request, call_next):
+    request_id = str(uuid.uuid4())
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", "unmatched")
+        logger.exception(
+            "request_id=%s method=%s route=%s failed",
+            request_id,
+            request.method,
+            route_path,
+        )
+        raise
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", "unmatched")
+    duration_ms = round((time.perf_counter() - started) * 1000, 2)
+    logger.info(
+        "request_id=%s method=%s route=%s status=%s duration_ms=%s",
+        request_id,
+        request.method,
+        route_path,
+        response.status_code,
+        duration_ms,
+    )
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if runtime_environment == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
 
 
 # Socket.IO initialization
@@ -69,6 +131,8 @@ fastapi_app.include_router(session_rtc_router)
 fastapi_app.include_router(professionals_router)
 fastapi_app.include_router(presence_router)
 fastapi_app.include_router(chat_router)
+fastapi_app.include_router(payments_router)
+fastapi_app.include_router(payments_webhook_router)
 fastapi_app.include_router(storage_router)
 
 sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins=allowed_origins)

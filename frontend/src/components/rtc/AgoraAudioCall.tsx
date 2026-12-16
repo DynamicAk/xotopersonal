@@ -17,9 +17,11 @@ interface AgoraAudioCallProps {
   credentials: AgoraCallCredentials;
   mediaType?: "audio" | "video";
   renewCredentials?: () => Promise<AgoraCallCredentials>;
+  onPeerConnected?: () => Promise<void>;
   onLeave?: () => void;
   peerName?: string;
   notice?: ReactNode;
+  forceLeave?: boolean;
 }
 
 type CallState = "ready" | "connecting" | "connected" | "leaving" | "left";
@@ -32,9 +34,11 @@ export function AgoraAudioCall({
   credentials,
   mediaType = "audio",
   renewCredentials,
+  onPeerConnected,
   onLeave,
   peerName,
   notice,
+  forceLeave,
 }: AgoraAudioCallProps) {
   const clientRef = useRef<IAgoraRTCClient | null>(null);
   const microphoneRef = useRef<IMicrophoneAudioTrack | null>(null);
@@ -42,6 +46,7 @@ export function AgoraAudioCall({
   const localVideoRef = useRef<HTMLDivElement | null>(null);
   const remoteVideoRef = useRef<HTMLDivElement | null>(null);
   const joinedRef = useRef(false);
+  const peerConnectedRef = useRef(false);
   const remoteUidsRef = useRef(new Set<UID>());
   const renewRef = useRef(renewCredentials);
   const [callState, setCallState] = useState<CallState>("ready");
@@ -72,6 +77,7 @@ export function AgoraAudioCall({
     cameraRef.current = null;
     clientRef.current = null;
     joinedRef.current = false;
+    peerConnectedRef.current = false;
     remoteUidsRef.current.clear();
     remoteUserRef.current = null;
     microphone?.stop();
@@ -80,6 +86,15 @@ export function AgoraAudioCall({
     camera?.close();
     if (client && shouldLeave) await client.leave();
   }, []);
+
+  // Force leave when the parent signals the call has ended (e.g., session status became terminal)
+  useEffect(() => {
+    if (forceLeave && joinedRef.current) {
+      void cleanup().catch((cleanupError: unknown) => {
+        console.error("Agora call force-leave failed.", cleanupError);
+      });
+    }
+  }, [forceLeave, cleanup]);
 
   useEffect(
     () => () => {
@@ -98,7 +113,27 @@ export function AgoraAudioCall({
       const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
       clientRef.current = client;
 
+      const confirmPeerConnected = () => {
+        if (peerConnectedRef.current || !onPeerConnected) return;
+        peerConnectedRef.current = true;
+        void onPeerConnected().catch(async (confirmationError: unknown) => {
+          peerConnectedRef.current = false;
+          setError(`Could not start the paid call timer: ${messageOf(confirmationError)}`);
+          try {
+            await cleanup();
+            setCallState("left");
+            onLeave?.();
+          } catch (leaveError: unknown) {
+            setError(
+              `Could not start the paid call timer: ${messageOf(confirmationError)}. `
+              + `Disconnect also failed: ${messageOf(leaveError)}`,
+            );
+          }
+        });
+      };
+      client.on("user-joined", confirmPeerConnected);
       client.on("user-published", (user, mediaType) => {
+        confirmPeerConnected();
         if (mediaType !== "audio" && mediaType !== "video") return;
         void client.subscribe(user, mediaType).then(() => {
           remoteUserRef.current = user;
@@ -123,6 +158,7 @@ export function AgoraAudioCall({
         if (mediaType === "video") user.videoTrack?.stop();
       });
       client.on("user-left", (user) => {
+        peerConnectedRef.current = false;
         user.audioTrack?.stop();
         user.videoTrack?.stop();
         remoteUidsRef.current.delete(user.uid);

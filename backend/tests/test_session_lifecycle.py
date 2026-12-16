@@ -18,6 +18,17 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(expired({"status":"accepted","additional_data":{"day3_deadline":now}},now))
         self.assertFalse(expired({"status":"active","additional_data":{"day3_deadline":now}},now))
         self.assertTrue(expired({"status":"active","additional_data":{"day3_deadline":now,"day3_simulated":True}},now))
+    def test_paid_call_duration_expires_at_the_selected_limit(self):
+        started = datetime.now(timezone.utc)
+        call = {
+            "status": "active",
+            "meeting_provider": "agora",
+            "started_at": started,
+            "call_ends_at": started + timedelta(minutes=10),
+            "duration_minutes": 10,
+        }
+        self.assertFalse(expired(call, started + timedelta(minutes=9, seconds=59)))
+        self.assertTrue(expired(call, started + timedelta(minutes=10)))
     def test_request_cooldown(self):
         now = datetime.now(timezone.utc)
         self.assertEqual(REQUEST_TTL.total_seconds(), 120)

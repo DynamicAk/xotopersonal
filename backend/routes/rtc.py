@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, StrictInt
 from google.api_core.exceptions import GoogleAPICallError
 
 from agora_access_token import build_audio_only_token
+from agora_webhook_utils import kick_channel_participants
 from firebase import db
 from dbutils import rtc_dbutils
 from routes.auth import current_user
@@ -151,6 +152,17 @@ async def end_voice_call(session_id: str, user=Depends(current_user)):
     except GoogleAPICallError as error:
         raise HTTPException(503, "Voice call service unavailable") from error
     await _notify_voice_call_status(session)
+
+    # Kick participants from the Agora channel if the call was active
+    if session.get("status") == "completed" and session.get("meeting_ref"):
+        app_id = os.getenv("AGORA_APP_ID", "").strip()
+        customer_id = os.getenv("AGORA_CUSTOMER_ID", "").strip()
+        customer_secret = os.getenv("AGORA_CUSTOMER_SECRET", "").strip()
+        if app_id and customer_id and customer_secret:
+            await kick_channel_participants(
+                app_id, customer_id, customer_secret, session["meeting_ref"]
+            )
+
     return {"session": session}
 
 

@@ -114,7 +114,7 @@ export function resolveStep(path: Path, wanted: string, ready: boolean, d: Draft
 }
 
 /** Where a member goes after signing in: a link they were sent on, else the world they chose, else the greeting that asks. */
-export const memberLanding = (next: string | null) => safeNext(next, { companion: "/friends", professional: "/therapy/home", "": "/welcome" }[savedWant()]);
+export const memberLanding = (next: string | null) => safeNext(next, { companion: "/friends", professional: "/therapy/home", "": "/therapy/home" }[savedWant()]);
 
 /** Companions and professionals are separate worlds: someone who chose companions is not shown professionals unasked. */
 export const hidesProfessionals = (want: Draft["want"]) => want === "companion";

@@ -64,8 +64,8 @@ def _build_rtc_token(
         raise ValueError("Agora channel name must be between 1 and 63 bytes")
     if not uid or not uid.isascii() or len(uid.encode("ascii")) > 255:
         raise ValueError("Agora user ID must be 1 to 255 ASCII characters")
-    if not 60 <= ttl_seconds <= _MAX_TOKEN_TTL_SECONDS:
-        raise ValueError("Agora token lifetime must be between 60 seconds and 24 hours")
+    if not 1 <= ttl_seconds <= _MAX_TOKEN_TTL_SECONDS:
+        raise ValueError("Agora token lifetime must be between 1 second and 24 hours")
 
     issued_at = int(time.time())
     salt = secrets.randbelow(99_999_999) + 1

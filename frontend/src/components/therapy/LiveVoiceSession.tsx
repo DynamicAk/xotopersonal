@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AgoraAudioCall } from "@/components/rtc/AgoraAudioCall";
+import { cta, Loading, page } from "@/components/shared/ui";
+import { CashfreePayment } from "@/components/therapy/CashfreePayment";
 import { CallStage } from "@/components/rtc/CallStage";
-import { Loading } from "@/components/shared/ui";
 import { listenForVoiceCallEvents } from "@/services/chat";
 import { LIVE_SESSION_LABEL } from "@/services/liveSessions";
 import {
   cancelVoiceCall,
+  confirmVoiceCallConnected,
   endVoiceCall,
   getSessionRtcCredentials,
   getVoiceCallSession,
@@ -26,9 +28,18 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
   const [problem, setProblem] = useState("");
   const [loading, setLoading] = useState(true);
   const [ending, setEnding] = useState(false);
-  const [endFailed, setEndFailed] = useState(false);
+  const [rejoining, setRejoining] = useState(false);
+  const [callKey, setCallKey] = useState(0);
   const loadingRef = useRef(false);
   const tokenRef = useRef(false);
+
+  // Calculate remaining paid time in seconds
+  const getRemainingPaidTime = useCallback((s: VoiceCallSession): number => {
+    if (!s.call_ends_at) return 0;
+    const callEndsAt = Date.parse(s.call_ends_at);
+    if (!Number.isFinite(callEndsAt)) return 0;
+    return Math.max(0, Math.floor((callEndsAt - Date.now()) / 1000));
+  }, []);
 
   const refresh = useCallback(async () => {
     if (loadingRef.current) return;
@@ -37,9 +48,11 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       const current = await getVoiceCallSession(sessionId);
       setSession(current);
       setProblem("");
+
+      // Auto-fetch credentials for active/accepted+paid sessions
       if (
         !tokenRef.current &&
-        (current.status === "accepted" || current.status === "active")
+        (current.status === "active" || (current.status === "accepted" && current.payment_status === "paid"))
       ) {
         tokenRef.current = true;
         try {
@@ -49,6 +62,11 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
           throw error;
         }
       }
+
+      // Reset tokenRef when session is no longer active/accepted so we can re-fetch on rejoin
+      if (current.status !== "active" && !(current.status === "accepted" && current.payment_status === "paid")) {
+        tokenRef.current = false;
+      }
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Could not load this call.");
     } finally {
@@ -56,6 +74,23 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       setLoading(false);
     }
   }, [sessionId]);
+
+  const confirmConnected = useCallback(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await confirmVoiceCallConnected(sessionId);
+        await refresh();
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < 2) {
+          await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("Could not start the paid call timer.");
+  }, [sessionId, refresh]);
 
   useEffect(() => {
     const initialRefresh = window.setTimeout(() => void refresh(), 0);
@@ -71,6 +106,44 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       stopListening();
     };
   }, [refresh]);
+
+  useEffect(() => {
+    if (!session?.call_ends_at) return;
+    const callEndsAt = Date.parse(session.call_ends_at);
+    if (!Number.isFinite(callEndsAt)) return;
+
+    let disposed = false;
+    let retryTimer: number | undefined;
+    const finishCall = async () => {
+      try {
+        await endVoiceCall(sessionId);
+        if (!disposed) await refresh();
+      } catch (error) {
+        if (disposed) return;
+        try {
+          const latest = await getVoiceCallSession(sessionId);
+          if (ENDED.includes(latest.status)) {
+            await refresh();
+            return;
+          }
+        } catch {
+          // Keep trying while the deadline has elapsed; the backend also
+          // reconciles due calls through its expiry worker.
+        }
+        setProblem(error instanceof Error ? error.message : "Could not end the call at its paid time limit.");
+        retryTimer = window.setTimeout(() => void finishCall(), 2000);
+      }
+    };
+    const timer = window.setTimeout(
+      () => void finishCall(),
+      Math.max(0, callEndsAt - Date.now()),
+    );
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+    };
+  }, [session?.call_ends_at, sessionId, refresh]);
 
   const currentUser = getUser();
   const returnPath =
@@ -88,58 +161,135 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
 
   async function leave() {
     if (!session) return;
+
     setEnding(true);
-    setEndFailed(false);
     setProblem("");
+
     try {
-      // Joining makes the call active before the next poll says so, so ask again before choosing.
       const { status } = await getVoiceCallSession(sessionId);
-      if (status === "requested" || status === "accepted") {
+
+      if (status === "requested") {
         await cancelVoiceCall(sessionId);
-      } else if (status === "active") {
-        await endVoiceCall(sessionId);
+        router.replace(returnPath);
+        return;
+      }
+
+      if (status === "accepted" || status === "active") {
+        try {
+          await endVoiceCall(sessionId);
+        } catch (endError) {
+          // The leave webhook or the other participant may have ended the
+          // call between this check and the request; a terminal session is
+          // a successful end, not an error.
+          const latest = await getVoiceCallSession(sessionId);
+          if (!ENDED.includes(latest.status)) throw endError;
+        }
         router.replace(`/therapy/voice/${encodeURIComponent(sessionId)}/ended`);
         return;
       }
+
+      // Already ended by the other participant.
       router.replace(returnPath);
+
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : "Could not end this call.");
+      setProblem(
+        error instanceof Error ? error.message : "Could not end this call."
+      );
       setEnding(false);
-      setEndFailed(true);
     }
   }
 
-  // Once either side ends it, the call screen must go: that is what lets go of the microphone and camera.
+  async function rejoin() {
+    setProblem("");
+    try {
+      // Fetch fresh credentials and re-render AgoraAudioCall
+      const newCredentials = await getSessionRtcCredentials(sessionId);
+      setCredentials(newCredentials);
+      tokenRef.current = true;
+      setRejoining(true);
+      setCallKey((k) => k + 1);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "Could not rejoin the call.");
+    }
+  }
+
   const ended = !!session && ENDED.includes(session.status);
-
-  if (loading && !session) return <Loading label="Loading call" />;
-
   const video = session?.session_type === "video";
   const backLabel = returnPath === "/therapy/sessions" ? "Back to sessions" : "Back to workspace";
   const alert = problem && <p role="alert" className="max-w-md rounded-2xl border border-destructive px-4 py-3 text-sm">{problem}</p>;
 
+  // Check if we can rejoin: session is completed but paid time remains
+  const canRejoin = !!session &&
+    session.status === "completed" &&
+    getRemainingPaidTime(session) > 0;
+
+  const remainingSeconds = canRejoin ? getRemainingPaidTime(session) : 0;
+  const remainingMinutes = Math.ceil(remainingSeconds / 60);
+
+  if (loading && !session) return <Loading label="Loading call" />;
+
   return (
-    <main data-fill className="flex min-h-0 flex-1 flex-col">
-      {credentials && !ended ? (
-        <AgoraAudioCall
-          credentials={credentials}
-          mediaType={video ? "video" : "audio"}
-          renewCredentials={() => getSessionRtcCredentials(sessionId)}
-          onLeave={() => void leave()}
-          peerName={name}
-          notice={
-            <>
-              {alert}
-              {ending && <p role="status">Ending the call…</p>}
-              {endFailed && !ending && (
-                <div className="space-y-3">
-                  <p>The call has not ended for the other side yet.</p>
-                  <button type="button" className="call-action" onClick={() => void leave()}>End the call again</button>
-                </div>
-              )}
-            </>
-          }
-        />
+    <main className={`${page} mx-auto max-w-2xl`}>
+      <h1 className="text-2xl font-semibold">
+        {session?.session_type === "video" ? "Video call" : "Voice call"} with {name}
+      </h1>
+      {problem && <p role="alert" className="rounded-xl border border-destructive p-3 text-sm">{problem}</p>}
+
+      {/* Active call or rejoin - show AgoraAudioCall */}
+      {credentials && (session?.status === "accepted" || session?.status === "active" || (session?.status === "completed" && canRejoin && rejoining)) ? (
+        <>
+          <AgoraAudioCall
+            key={callKey}
+            credentials={credentials}
+            mediaType={session?.session_type === "video" ? "video" : "audio"}
+            renewCredentials={() => getSessionRtcCredentials(sessionId)}
+            onPeerConnected={confirmConnected}
+            onLeave={() => void leave()}
+          />
+          {ending && <p role="status">Ending the call…</p>}
+        </>
+      ) : session?.status === "accepted" && currentUser?.uid === session.client_id && session.payment_status !== "paid" && session.pricing_snapshot ? (
+        <div className="space-y-4 rounded-2xl border p-5">
+          <p role="status">Your session was accepted. Pay securely to unlock the call.</p>
+          <CashfreePayment
+            sessionId={sessionId}
+            amountPaise={session.pricing_snapshot.amount_paise}
+            status={session.payment_status}
+            refundManualReview={session.refund_manual_review}
+            onPaid={() => void refresh()}
+          />
+          {session.payment_status !== "refund_pending" && (
+            <button type="button" className={cta} disabled={ending} onClick={() => void leave()}>
+              {ending ? "Cancelling…" : "Cancel request"}
+            </button>
+          )}
+        </div>
+      ) : session?.status === "accepted" && currentUser?.uid !== session.client_id ? (
+        <p role="status">Waiting for the customer to complete payment.</p>
+      ) : session?.status === "requested" ? (
+        <div className="space-y-4 rounded-2xl border p-5">
+          <p role="status">Waiting for {name} to accept. No payment is collected.</p>
+          <button type="button" className={cta} disabled={ending} onClick={() => void leave()}>
+            {ending ? "Cancelling…" : "Cancel request"}
+          </button>
+        </div>
+      ) : canRejoin ? (
+        <div className="space-y-4 rounded-2xl border p-5">
+          <p>This call has ended. You have <strong>{remainingMinutes} minute{remainingMinutes !== 1 ? "s" : ""}</strong> remaining in your paid session.</p>
+          <button type="button" className={cta} onClick={() => void rejoin()}>
+            Join again
+          </button>
+          <button type="button" className={cta} data-quiet onClick={() => router.replace(returnPath)}>
+            {backLabel}
+          </button>
+        </div>
+      ) : session && ["rejected", "cancelled", "expired", "failed", "completed"].includes(session.status) ? (
+        <div className="space-y-4 rounded-2xl border p-5">
+          <p>This call is {session.status}.</p>
+          <button type="button" className={cta} onClick={() => router.replace(returnPath)}>
+            {returnPath === "/therapy/sessions" ? "Back to sessions" : "Back to workspace"}
+          </button>
+        </div>
       ) : (
         <CallStage
           name={name}

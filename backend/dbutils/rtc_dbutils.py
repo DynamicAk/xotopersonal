@@ -28,6 +28,7 @@ PUBLIC_SESSION_FIELDS = (
     "accepted_at",
     "started_at",
     "ended_at",
+    "call_ends_at",
     "request_expires_at",
     "duration_seconds",
     "requested_amount_paise",

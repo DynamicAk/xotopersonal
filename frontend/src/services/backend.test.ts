@@ -132,6 +132,33 @@ test("availability is a PATCH of exactly that one field", async () => {
   assert.deepEqual(JSON.parse(String(calls[0].init.body)), { availability_status: "available" });
 });
 
+test("a call request sends the selected duration without sending a client price", async () => {
+  const { api, calls } = stub(201, { service_session_id: "session-1", status: "requested" });
+  await api.createSession("professional-1", "audio", 25);
+  assert.equal(calls[0].url, "http://api.test/sessions");
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+    professional_id: "professional-1",
+    session_type: "audio",
+    duration_minutes: 25,
+  });
+});
+
+test("Cashfree order requests include idempotency and bearer headers", async () => {
+  const { api, calls } = stub(200, {
+    payment_id: "payment-1",
+    payment_session_id: "checkout-session",
+    environment: "sandbox",
+    payment_status: "pending",
+  });
+  await api.createPayment("session-1", "+919876543210", "e4b7f18a-2de6-4d38-9526-2a7b3bd19e24");
+  assert.equal(calls[0].url, "http://api.test/sessions/session-1/payments");
+  const headers = calls[0].init.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer tok");
+  assert.equal(headers["Content-Type"], "application/json");
+  assert.equal(headers["Idempotency-Key"], "e4b7f18a-2de6-4d38-9526-2a7b3bd19e24");
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), { customer_phone: "+919876543210" });
+});
+
 test("a network failure becomes a retryable 503", async () => {
   const api = createBackend({ base: "http://api.test", getToken: async () => "tok", fetch: (async () => { throw new TypeError("fetch failed"); }) as typeof fetch });
   await assert.rejects(api.getMe(), (e) => e instanceof ApiError && e.status === 503);
