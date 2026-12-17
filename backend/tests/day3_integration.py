@@ -3,6 +3,7 @@
 Run from backend with python tests/day3_integration.py. No cloud credentials needed.
 """
 import asyncio
+import base64
 import os
 import sys
 import json
@@ -671,12 +672,9 @@ def check_end_chat(member_uid, professional_uid):
     check("members can message in an accepted chat",
           send(member_uid, "before-end").get("status") == "Message sent successfully")
     check("an outsider cannot end the chat", call("outsider", "POST", path + "/end", version).status_code == 404)
-    with patch("routes.chat.emit_to_user", new_callable=AsyncMock) as emitted:
-        response = call("a", "POST", path + "/end", version)
-        check("member can end the chat and both participants are notified",
-              response.status_code == 200 and response.json()["conversation"]["request_status"] == "ended"
-              and {entry.args[0] for entry in emitted.await_args_list} == {member_uid, professional_uid}
-              and all(entry.args[2]["request_status"] == "ended" for entry in emitted.await_args_list))
+    response = call("a", "POST", path + "/end", version)
+    check("member can end the chat",
+          response.status_code == 200 and response.json()["conversation"]["request_status"] == "ended")
     check("ending a chat can be retried and the ended state persists",
           call("a", "POST", path + "/end", version).status_code == 200
           and call("pro", "GET", path).json()["conversation"]["request_status"] == "ended"
@@ -810,7 +808,162 @@ def run():
     check("RTDB own professional heartbeat allowed", client_rtdb("/last_seen", "PUT", {".sv": "timestamp"}, "pro")[0] == 200)
     check("RTDB outsider connection write denied", denied(client_rtdb("/connections/forged", "PUT", {"connected_at": {".sv": "timestamp"}}, "outsider")))
     check("RTDB forged professional status denied", denied(client_rtdb("/status", "PUT", "online", "outsider")))
+    check_polling_optimization(a, p)
     print(f"\n{passed} checks passed.")
+
+def check_polling_optimization(customer, professional):
+    from firebase_admin import firestore
+    from session_expiry_worker import _reconcile_refunds
+    from session_jobs import due_requested_session_ids, expire_waiting_session
+    from sockets.manager import start_change_feeds, user_room
+
+    async def verify():
+        ref = db.collection("service_sessions").document(prefix + "_notification")
+        payment = db.collection("payments").document(prefix + "_notification")
+        chat = db.collection("conversations").document(prefix + "_notification")
+        order_id = prefix + "_order"
+        events = asyncio.Queue()
+
+        async def capture(event, payload, *, room):
+            await events.put((event, payload, room))
+
+        async def rooms_for(event, condition, expected):
+            # Fail if a notification reaches a room outside the session parties.
+            rooms = set()
+            async with asyncio.timeout(10):
+                while rooms != expected:
+                    name, payload, room = await events.get()
+                    if name == event and condition(payload):
+                        assert room in expected, room
+                        rooms.add(room)
+            return rooms
+
+        def put_session(status, **extra):
+            ref.set({
+                "service_session_id": ref.id, "client_id": customer, "professional_id": professional,
+                "session_type": "video", "status": status,
+                "requested_at": firestore.SERVER_TIMESTAMP, "updated_at": firestore.SERVER_TIMESTAMP,
+                "request_expires_at": datetime.now(timezone.utc) - timedelta(seconds=1),
+                **extra,
+            })
+
+        def post_webhook(signature, raw):
+            # Skip repeated API startup here. The feed under test lives in this event loop.
+            client = TestClient(fastapi_app)
+            return client.post("/webhooks/cashfree", content=raw, headers={
+                "x-webhook-timestamp": "1234", "x-webhook-signature": signature,
+            })
+
+        with patch.object(sio, "emit", side_effect=capture):
+            stop = start_change_feeds()
+            try:
+                professional_room = user_room(professional)
+                participants = {professional_room, user_room(customer)}
+                await asyncio.to_thread(chat.set, {
+                    "user_id": customer, "professional_id": professional,
+                    "status": "inactive", "request_status": "requested",
+                    "requested_at": firestore.SERVER_TIMESTAMP, "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+                check("committed chat request reached the assigned professional Socket.IO room",
+                      await rooms_for("chat_request", lambda p: p["conversation_id"] == chat.id,
+                                      {professional_room}) == {professional_room})
+                await asyncio.to_thread(chat.update, {
+                    "status": "active", "request_status": "accepted", "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+                check("committed chat acceptance reached both participant Socket.IO rooms",
+                      await rooms_for("chat_status",
+                                      lambda p: p["conversation_id"] == chat.id and p["request_status"] == "accepted",
+                                      participants) == participants)
+                await asyncio.to_thread(put_session, "requested")
+                check("video creation reached the assigned professional Socket.IO room",
+                      await rooms_for("voice_call_request", lambda p: p["session_id"] == ref.id,
+                                      {professional_room}) == {professional_room})
+                check("worker finds and persists a due request",
+                      ref.id in await asyncio.to_thread(due_requested_session_ids, 200)
+                      and await asyncio.to_thread(expire_waiting_session, ref.id, expected_status="requested"))
+                check("worker expiry reached both participant Socket.IO rooms",
+                      await rooms_for("voice_call_status",
+                                      lambda p: p["session_id"] == ref.id and p["status"] == "expired",
+                                      participants) == participants)
+
+                verified = {"order_id": order_id, "cf_payment_id": 123,
+                            "payment_status": "SUCCESS", "payment_amount": "90.00",
+                            "order_amount": "90.00", "payment_currency": "INR"}
+                raw = json.dumps({"type": "PAYMENT_SUCCESS_WEBHOOK", "data": {
+                    "order": {"order_id": order_id}, "payment": {"cf_payment_id": 123},
+                }}).encode()
+                secret = "local-cashfree-test"
+                signature = base64.b64encode(hmac.new(secret.encode(), b"1234" + raw, hashlib.sha256).digest()).decode()
+                await asyncio.to_thread(put_session, "accepted",
+                                        pricing_snapshot={"amount_paise": 9000},
+                                        additional_data={"initial_payment_id": payment.id, "payment_status": "pending"})
+                await asyncio.to_thread(payment.set, {"provider": "cashfree", "provider_order_id": order_id,
+                    "service_session_id": ref.id, "payer_id": customer, "payment_status": "pending",
+                    "amount": 9000, "currency": "INR"})
+                profile = db.collection("professional_profiles").document(professional)
+                await asyncio.to_thread(profile.update, {"reservation": {"service_session_id": ref.id}})
+                try:
+                    with patch("routes.payments._cashfree_settings", return_value=("", secret, "", "", "")), \
+                         patch("routes.payments._cashfree_request", return_value=verified) as gateway:
+                        bad = await asyncio.to_thread(post_webhook, "invalid", raw)
+                        check("invalid Cashfree signature cannot trigger a provider check",
+                              bad.status_code == 401 and not gateway.called)
+                        good = await asyncio.to_thread(post_webhook, signature, raw)
+                        duplicate = await asyncio.to_thread(post_webhook, signature, raw)
+                        check("signed Cashfree callback and duplicate are accepted",
+                              good.status_code == duplicate.status_code == 200)
+                    check("committed Cashfree payment reached both participant Socket.IO rooms",
+                          await rooms_for("voice_call_status",
+                                          lambda p: p["session_id"] == ref.id and p.get("payment_status") == "paid",
+                                          participants) == participants
+                          and (await asyncio.to_thread(ref.get)).to_dict()["secured_amount_paise"] == 9000)
+                    await asyncio.to_thread(ref.update, {
+                        "additional_data.day3_deadline": datetime.now(timezone.utc) - timedelta(seconds=1),
+                    })
+                    check("expiry queues a paid, unjoined session for refund",
+                          await asyncio.to_thread(expire_waiting_session, ref.id, expected_status="accepted")
+                          and (await asyncio.to_thread(payment.get)).to_dict()["payment_status"] == "refund_pending")
+                    await asyncio.to_thread(payment.update, {"refund_next_attempt_at": firestore.DELETE_FIELD})
+                    with patch("routes.payments._cashfree_request", return_value={
+                        "order_id": order_id, "refund_status": "SUCCESS", "refund_amount": "90.00",
+                    }) as refund_gateway:
+                        await asyncio.to_thread(_reconcile_refunds, 200)
+                    check("refund reconciliation processes legacy unscheduled refunds with stable idempotency",
+                          refund_gateway.call_count == 1 and bool(refund_gateway.call_args.kwargs["idempotency_key"])
+                          and (await asyncio.to_thread(payment.get)).to_dict()["refunded_amount_paise"] == 9000)
+                    check("committed refund reached both participant Socket.IO rooms",
+                          await rooms_for("voice_call_status",
+                                          lambda p: p["session_id"] == ref.id and p.get("payment_status") == "refunded",
+                                          participants) == participants)
+                finally:
+                    await asyncio.to_thread(profile.update, {"reservation": None})
+
+                availability = rtdb.reference(f"directory_availability/{professional}", app=firebase_app)
+                async with asyncio.timeout(10):
+                    while not await asyncio.to_thread(availability.get):
+                        await asyncio.sleep(0.05)
+                root = f"http://127.0.0.1:9000"
+                def rtdb_client(path, method="GET", body=None, name="a"):
+                    return http_json(f"{root}/{path}.json?ns={RTDB_NAMESPACE}&auth={tokens[name]}", method, body)
+                status, _ = await asyncio.to_thread(rtdb_client, f"directory_availability/{professional}")
+                check("authenticated members can read public availability", status == 200)
+                status, _ = await asyncio.to_thread(rtdb_client, f"presence/{professional}/connections")
+                check("professional connection metadata remains private", status in (401, 403))
+                flag_path = f"directory_connections/{professional}/test-tab"
+                status, _ = await asyncio.to_thread(rtdb_client, flag_path, "PUT", True, "pro")
+                read_status, flag = await asyncio.to_thread(rtdb_client, flag_path)
+                check("professional can publish a minimal public connection flag",
+                      status == read_status == 200 and flag is True)
+            finally:
+                await stop()
+                await asyncio.to_thread(ref.delete)
+                await asyncio.to_thread(payment.delete)
+                await asyncio.to_thread(chat.delete)
+                event_id = hashlib.sha256(f"cashfree:{payment.id}:123:PAYMENT_SUCCESS_WEBHOOK".encode()).hexdigest()
+                await asyncio.to_thread(db.collection("payment_events").document(event_id).delete)
+
+    asyncio.run(verify())
+
 
 def check_storage_application(application):
     writer = PdfWriter()
@@ -870,6 +1023,8 @@ def cleanup():
             message.reference.delete()
         conversation.delete()
     for uid in uids:
+        rtdb.reference("directory_connections/" + uid, app=firebase_app).delete()
+        rtdb.reference("directory_availability/" + uid, app=firebase_app).delete()
         user = db.collection("users").document(uid)
         for snap in user.collection("session_request_gates").stream():
             snap.reference.delete()
@@ -882,6 +1037,7 @@ def cleanup():
 
 if __name__ == "__main__":
     try:
-        run()
+        with patch("routes.sessions.kick_channel_participants", new_callable=AsyncMock, return_value=True):
+            run()
     finally:
         cleanup()

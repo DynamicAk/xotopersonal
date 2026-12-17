@@ -7,13 +7,16 @@ import { useEffect, useState } from "react";
 import { PersonSheet } from "@/components/companions/PersonSheet";
 import { Loading, page, textLink } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
-import { getChatProfessional, requestChat, type ChatProfessional } from "@/services/chat";
+import { getChatProfessional, listenForNotifications, requestChat, type ChatPresence, type ChatProfessional } from "@/services/chat";
+import { observeRefresh } from "@/services/observeRefresh";
+import { subscribeDirectoryPresence } from "@/services/presence";
 import { requestServiceCall } from "@/services/rtc";
 
 export function ChatRequest({ professionalId }: { professionalId: string }) {
   const router = useRouter();
   const online = useOnline();
   const [professional, setProfessional] = useState<ChatProfessional>();
+  const [presence, setPresence] = useState<{ id: string; status: ChatPresence }>();
   const [loadProblem, setLoadProblem] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -22,32 +25,31 @@ export function ChatRequest({ professionalId }: { professionalId: string }) {
   useEffect(() => {
     if (!online) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    let pending = false;
-    async function load() {
-      if (!active || pending || document.hidden) return;
-      pending = true;
-      clearTimeout(timer);
-      try {
-        const result = await getChatProfessional(professionalId);
-        if (active) {
-          setProfessional(result);
-          setLoadProblem("");
-        }
-      } catch (error) {
-        if (active) setLoadProblem(error instanceof Error ? error.message : "Could not load this professional.");
-      } finally {
-        pending = false;
-        if (active) timer = setTimeout(() => void load(), 5000);
+    const observer = observeRefresh(async () => {
+      const result = await getChatProfessional(professionalId, true);
+      if (active) {
+        setProfessional(result);
+        setLoadProblem("");
       }
-    }
-    const refresh = () => void load();
-    refresh();
-    document.addEventListener("visibilitychange", refresh);
+    }, (error) => {
+      setProfessional(undefined);
+      setLoadProblem(error instanceof Error ? error.message : "Could not load this professional.");
+    });
+    const stopSocket = listenForNotifications({
+      onDirectoryChange: observer.refresh,
+      onConnect: observer.refresh,
+    });
+    const stopPresence = subscribeDirectoryPresence(professionalId, (status) => {
+      setPresence({ id: professionalId, status });
+    });
+    observer.refresh();
+    document.addEventListener("visibilitychange", observer.refresh);
     return () => {
       active = false;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", refresh);
+      stopPresence();
+      stopSocket();
+      observer.stop();
+      document.removeEventListener("visibilitychange", observer.refresh);
     };
   }, [online, professionalId]);
 
@@ -64,11 +66,11 @@ export function ChatRequest({ professionalId }: { professionalId: string }) {
     }
   }
 
-  async function call(type: "audio" | "video") {
+  async function call(type: "audio" | "video", duration: number) {
     setCalling(type);
     setProblem("");
     try {
-      const session = await requestServiceCall(professionalId, type);
+      const session = await requestServiceCall(professionalId, type, duration);
       router.push(`/therapy/voice/${encodeURIComponent(session.service_session_id)}`);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Could not request a call.");
@@ -78,7 +80,7 @@ export function ChatRequest({ professionalId }: { professionalId: string }) {
   }
 
   const profile = professional?.id === professionalId ? professional : undefined;
-  const presence = online && !loadProblem ? profile?.presence_status : undefined;
+  const livePresence = online && presence?.id === professionalId ? presence.status : undefined;
 
   return (
     <main className="flex flex-1 flex-col">
@@ -86,8 +88,8 @@ export function ChatRequest({ professionalId }: { professionalId: string }) {
         <Link href="/friends" className={`${textLink} gap-2`}><ArrowLeft aria-hidden className="size-4" />Back to Friends</Link>
       </div>
       {profile ? (
-        <PersonSheet person={{ ...profile, presence_status: presence }} busy={busy ? "chat" : calling} problem={problem} disabled={!online}
-          onWay={(way) => void (way === "chat" ? sendRequest() : call(way))} />
+        <PersonSheet person={{ ...profile, presence_status: livePresence }} busy={busy ? "chat" : calling} problem={problem} disabled={!online}
+          onWay={(way, duration) => void (way === "chat" ? sendRequest() : call(way, duration))} />
       ) : loadProblem || !online ? (
         <p role="alert" className={`${page} font-bold text-destructive`}>{online ? loadProblem : "Reconnect to load this profile."}</p>
       ) : <Loading label="Loading professional" />}

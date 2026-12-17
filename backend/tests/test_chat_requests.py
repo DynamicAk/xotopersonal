@@ -79,7 +79,10 @@ class ChatRequestListTests(unittest.TestCase):
             result = chat.list_chat_requests({"uid": "professional-1"})
 
         self.assertEqual([item["id"] for item in result["items"]], ["earlier", "later"])
-        self.assertEqual(len(query.filters), 1)
+        self.assertEqual(
+            [(field.field_path, field.op_string, field.value) for field in query.filters],
+            [("professional_id", "==", "professional-1"), ("request_status", "==", "requested")],
+        )
 
     def test_requires_an_approved_professional(self):
         with patch.object(chat, "_approved_professional", return_value=False):

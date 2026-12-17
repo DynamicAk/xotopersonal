@@ -5,7 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import { cta, ghost, Offline } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
 import { cn } from "@/lib/utils";
-import { listChatRequests, listenForChatRequests, respondToChatRequest, type ChatConversation } from "@/services/chat";
+import { listChatRequests, listenForNotifications, respondToChatRequest, type ChatConversation } from "@/services/chat";
+
+import { observeRefresh } from "@/services/observeRefresh";
 
 // Side by side, so two stacked request cards don't cover the page.
 const compact = "min-h-11 w-auto flex-1 px-4 text-sm";
@@ -27,12 +29,24 @@ export function LiveChatRequestDock() {
   useEffect(() => {
     if (hidden) return;
     let active = true;
-    // A failed refresh keeps what is showing; the next socket event or the 30-second poll tries again.
-    const reload = () => { listChatRequests().then((items) => { if (active) setRequests(items); }, () => {}); };
-    reload();
-    const stop = listenForChatRequests(reload, () => {});
-    const timer = window.setInterval(reload, 30_000);
-    return () => { active = false; stop(); window.clearInterval(timer); };
+    const observer = observeRefresh(async () => {
+      const items = await listChatRequests();
+      if (active) setRequests(items);
+    }, () => {});
+    const stop = listenForNotifications({
+      onChatSync: observer.refresh,
+      onChatRequest: observer.refresh,
+      onChatStatus: observer.refresh,
+      onConnect: observer.refresh,
+    });
+    observer.refresh();
+    window.addEventListener("focus", observer.refresh);
+    return () => {
+      active = false;
+      stop();
+      observer.stop();
+      window.removeEventListener("focus", observer.refresh);
+    };
   }, [hidden]);
 
   async function answer(request: ChatConversation, accept: boolean) {

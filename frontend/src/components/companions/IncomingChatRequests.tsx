@@ -1,15 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { card, cta, ghost } from "@/components/shared/ui";
 import {
-  listenForChatRequests,
+  listenForNotifications,
   listChatRequests,
   respondToChatRequest,
   type ChatConversation,
 } from "@/services/chat";
+
+import { observeRefresh } from "@/services/observeRefresh";
 
 const requestedAt = (value: string) =>
   new Date(value).toLocaleString("en-IN", {
@@ -26,44 +28,41 @@ export function IncomingChatRequests() {
   const [problem, setProblem] = useState("");
   const [busyId, setBusyId] = useState("");
 
-  const refresh = useCallback(async () => {
-    try {
-      setRequests(await listChatRequests());
-      setProblem("");
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : "Could not load chat requests.");
-    }
-  }, []);
+  const answering = useRef(false);
+  const reload = useRef<() => void>(() => {});
 
   useEffect(() => {
     let active = true;
-    const reload = () => {
-      void listChatRequests().then(
-        (items) => {
-          if (active) {
-            setRequests(items);
-            setProblem("");
-          }
-        },
-        (error: unknown) => {
-          if (active) setProblem(error instanceof Error ? error.message : "Could not load chat requests.");
-        },
-      );
-    };
-    reload();
-    const stopListening = listenForChatRequests(
-      reload,
-      (error) => active && setProblem(error.message),
-    );
-    const interval = window.setInterval(reload, 30_000);
+    const observer = observeRefresh(async () => {
+      const items = await listChatRequests();
+      if (active) {
+        setRequests(items);
+        setProblem("");
+      }
+    }, (error) => setProblem(error instanceof Error ? error.message : "Could not load chat requests."));
+    reload.current = observer.refresh;
+    const stopListening = listenForNotifications({
+      onChatSync: observer.refresh,
+      onChatRequest: observer.refresh,
+      onChatStatus: observer.refresh,
+      onConnect: observer.refresh,
+      onDisconnect: observer.refresh,
+    });
+    observer.refresh();
+    window.addEventListener("focus", observer.refresh);
+    window.addEventListener("online", observer.refresh);
     return () => {
       active = false;
+      observer.stop();
       stopListening();
-      window.clearInterval(interval);
+      window.removeEventListener("focus", observer.refresh);
+      window.removeEventListener("online", observer.refresh);
     };
   }, []);
 
   async function answer(request: ChatConversation, accept: boolean) {
+    if (answering.current) return;
+    answering.current = true;
     setBusyId(request.id);
     setProblem("");
     try {
@@ -72,8 +71,9 @@ export function IncomingChatRequests() {
       if (accept) router.push(`/friends/chat/conversation/${conversation.id}`);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Could not update this request.");
-      void refresh();
+      reload.current();
     } finally {
+      answering.current = false;
       setBusyId("");
     }
   }

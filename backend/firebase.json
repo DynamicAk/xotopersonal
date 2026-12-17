@@ -3,6 +3,9 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
+  "database": {
+    "rules": "database.presence.rules.json"
+  },
   "storage": {
     "rules": "storage.rules"
   },

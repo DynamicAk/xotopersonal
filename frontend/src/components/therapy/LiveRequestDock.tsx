@@ -54,10 +54,10 @@ export function LiveRequestDock({ uid }: { uid: string }) {
       setNotice(action === "accept" ? "Request accepted." : "Request declined.");
     } catch (error) {
       setProblem(requestError(error));
+      refresh();
     } finally {
       lock.current = false;
       setBusy(false);
-      refresh();
     }
   }
 

@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 import os
 import socketio
@@ -21,7 +22,7 @@ from routes.payments import router as payments_router, webhook_router as payment
 from sockets.conversation_events import register_conversation_events
 from sockets.user_events import register_user_events
 from sockets.chat_events import register_chat_events
-from sockets.manager import configure
+from sockets.manager import configure, start_change_feeds
 
 
 logger = logging.getLogger("xoto.http")
@@ -64,7 +65,16 @@ for origin in allowed_origins:
 
 
 # FastAPI initialization
-fastapi_app = FastAPI(title="Xoto Backend")
+@asynccontextmanager
+async def lifespan(_app):
+    stop = start_change_feeds()
+    try:
+        yield
+    finally:
+        await stop()
+
+
+fastapi_app = FastAPI(title="Xoto Backend", lifespan=lifespan)
 
 fastapi_app.add_middleware(
     CORSMiddleware,

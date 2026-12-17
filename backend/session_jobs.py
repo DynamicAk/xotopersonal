@@ -4,6 +4,7 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from firebase import db
+from session_lifecycle import expired
 from routes.sessions import expire_write
 
 
@@ -104,12 +105,17 @@ def due_call_ids(limit: int) -> list[str]:
         .where(filter=FieldFilter("meeting_provider", "==", "agora"))
         .where(filter=FieldFilter("call_ends_at", "<=", datetime.now(timezone.utc)))
         .order_by("call_ends_at")
+        .select([])
         .limit(limit)
     )
     return [snapshot.id for snapshot in query.stream()]
 
 
 def expire_accepted_session(session_id: str, now: datetime | None = None) -> bool:
+    return expire_waiting_session(session_id, now, expected_status="accepted")
+
+
+def expire_waiting_session(session_id: str, now: datetime | None = None, *, expected_status: str) -> bool:
     now = now or datetime.now(timezone.utc)
     session_ref = sessions.document(session_id)
 
@@ -117,14 +123,7 @@ def expire_accepted_session(session_id: str, now: datetime | None = None) -> boo
     def expire(transaction):
         snapshot = session_ref.get(transaction=transaction)
         session = snapshot.to_dict() or {}
-        additional = session.get("additional_data") or {}
-        deadline = additional.get("day3_deadline")
-        if (
-            not snapshot.exists
-            or session.get("status") != "accepted"
-            or not isinstance(deadline, datetime)
-            or deadline > now
-        ):
+        if not snapshot.exists or session.get("status") != expected_status or not expired(session, now):
             return False
         profile_ref = profiles.document(session.get("professional_id", ""))
         profile = profile_ref.get(transaction=transaction).to_dict() or {}
@@ -145,6 +144,18 @@ def due_accepted_session_ids(limit: int) -> list[str]:
             )
         )
         .order_by("additional_data.day3_deadline")
+        .select([])
+        .limit(limit)
+    )
+    return [snapshot.id for snapshot in query.stream()]
+
+
+def due_requested_session_ids(limit: int) -> list[str]:
+    query = (
+        sessions.where(filter=FieldFilter("status", "==", "requested"))
+        .where(filter=FieldFilter("request_expires_at", "<=", datetime.now(timezone.utc)))
+        .order_by("request_expires_at")
+        .select([])
         .limit(limit)
     )
     return [snapshot.id for snapshot in query.stream()]

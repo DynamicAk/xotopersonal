@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+from threading import Thread
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
@@ -16,7 +17,8 @@ from routes.payments import _process_payment_refund, _refresh_payment_from_cashf
 from session_jobs import (
     due_accepted_session_ids,
     due_call_ids,
-    expire_accepted_session,
+    due_requested_session_ids,
+    expire_waiting_session,
     expire_due_call,
 )
 from agora_webhook_utils import kick_channel_participants
@@ -29,6 +31,8 @@ load_dotenv(BASE_DIR / ".env")
 
 logger = logging.getLogger("xoto.session_worker")
 payments = db.collection("payments")
+_legacy_refund_cursor = None
+_next_legacy_refund_scan = 0.0
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -52,9 +56,7 @@ def _kick_participants(
     Agora's per-user kick requires a numeric UID, but Xoto joins with string
     Firebase UIDs, so a channel-level one-time kick (time=0) is used instead;
     the channel name is a per-session hash, so only this call is affected.
-    Socket notification is intentionally absent: the worker is a separate
-    process without Socket.IO access, and the frontend polls status every
-    few seconds and sees the change automatically.
+    Committed status changes are relayed by the Socket.IO Firestore feed.
     """
     channel_name = kick_info.get("meeting_ref")
     if not channel_name:
@@ -131,34 +133,33 @@ def _expire_calls(batch_size: int) -> int:
 
     return completed
 
-def _expire_accepted_sessions(batch_size: int) -> int:
+def _expire_sessions(batch_size: int) -> int:
     expired = 0
-    for session_id in due_accepted_session_ids(batch_size):
-        if expire_accepted_session(session_id):
-            expired += 1
-            logger.info(
-                "Accepted session join window expired",
-                extra={"session_id": session_id},
-            )
+    for status, finder in (("requested", due_requested_session_ids),
+                           ("accepted", due_accepted_session_ids)):
+        for session_id in finder(batch_size):
+            try:
+                if expire_waiting_session(session_id, expected_status=status):
+                    expired += 1
+            except Exception:
+                logger.exception("Session expiry failed: session_id=%s", session_id)
     return expired
 
 
 def _reconcile_payments(batch_size: int, age_seconds: int) -> int:
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
-    stale_payments = []
-    for status in ("pending", "failed"):
-        query = (
-            payments.where(filter=FieldFilter("payment_status", "==", status))
-            .where(filter=FieldFilter("updated_at", "<=", cutoff))
-            .order_by("updated_at")
-            .limit(batch_size)
-        )
-        stale_payments.extend(query.stream())
+    query = (
+        payments.where(filter=FieldFilter("payment_status", "in", ["pending", "failed"]))
+        .where(filter=FieldFilter("updated_at", "<=", cutoff))
+        .order_by("updated_at")
+        .limit(batch_size)
+    )
+    stale_payments = list(query.stream())
     if not stale_payments:
         return 0
     with ThreadPoolExecutor(max_workers=min(5, len(stale_payments))) as executor:
         jobs = {
-            executor.submit(_refresh_payment_from_cashfree, snapshot.id): snapshot.id
+            executor.submit(_refresh_payment_from_cashfree, snapshot.id, snapshot.to_dict()): snapshot.id
             for snapshot in stale_payments
         }
         refreshed = 0
@@ -190,23 +191,23 @@ def _reconcile_refunds(batch_size: int) -> int:
     )
     due = {snapshot.id: snapshot for snapshot in due_query.stream()}
 
-    unset_schedule_query = (
-        payments.where(filter=FieldFilter("payment_status", "==", "refund_pending"))
-        .where(filter=FieldFilter("refund_next_attempt_at", "==", None))
-        .limit(batch_size)
-    )
-    for snapshot in unset_schedule_query.stream():
-        due[snapshot.id] = snapshot
-
-    legacy_query = (
-        payments.where(filter=FieldFilter("payment_status", "==", "refund_pending"))
-        .order_by("created_at")
-        .limit(batch_size)
-    )
-    for snapshot in legacy_query.stream():
-        data = snapshot.to_dict() or {}
-        if not data.get("refund_next_attempt_at"):
-            due[snapshot.id] = snapshot
+    global _legacy_refund_cursor, _next_legacy_refund_scan
+    if time.monotonic() >= _next_legacy_refund_scan:
+        legacy_query = (
+            payments.where(filter=FieldFilter("payment_status", "==", "refund_pending"))
+            .order_by("__name__")
+            .limit(batch_size)
+        )
+        if _legacy_refund_cursor is not None:
+            legacy_query = legacy_query.start_after(_legacy_refund_cursor)
+        legacy_page = list(legacy_query.stream())
+        for snapshot in legacy_page:
+            data = snapshot.to_dict() or {}
+            if not data.get("refund_next_attempt_at") and not data.get("refund_manual_review"):
+                due[snapshot.id] = snapshot
+        _legacy_refund_cursor = legacy_page[-1] if len(legacy_page) == batch_size else None
+        if _legacy_refund_cursor is None:
+            _next_legacy_refund_scan = time.monotonic() + 900
 
     if not due:
         return 0
@@ -228,63 +229,49 @@ def _reconcile_refunds(batch_size: int) -> int:
         return completed
 
 
-def run_worker() -> None:
-    poll_seconds = _positive_int("SESSION_WORKER_POLL_SECONDS", 60)
-    batch_size = min(_positive_int("SESSION_WORKER_BATCH_SIZE", 50), 200)
-    payment_age_seconds = _positive_int(
-        "SESSION_RECONCILIATION_AGE_SECONDS", 300
-    )
-    reconciliation_enabled = bool(
-        os.getenv("CASHFREE_CLIENT_ID", "").strip()
-        and os.getenv("CASHFREE_CLIENT_SECRET", "").strip()
-    )
-    logger.info(
-        "Session expiry worker started: poll_seconds=%s batch_size=%s payment_reconciliation=%s agora_disconnect=%s",
-        poll_seconds,
-        batch_size,
-        reconciliation_enabled,
-        bool(
-            os.getenv("AGORA_APP_ID", "").strip()
-            and os.getenv("AGORA_CUSTOMER_ID", "").strip()
-            and os.getenv("AGORA_CUSTOMER_SECRET", "").strip()
-        ),
-    )
+def _run_periodic(name, interval, batch_size, job):
+    logger.info("Session worker job started: job=%s interval=%ss", name, interval)
     last_heartbeat = time.monotonic()
     while True:
+        started = time.monotonic()
         try:
-            completed = _expire_calls(batch_size)
-            expired = _expire_accepted_sessions(batch_size)
-            reconciled = (
-                _reconcile_payments(batch_size, payment_age_seconds)
-                if reconciliation_enabled
-                else 0
-            )
-            refunds_reconciled = (
-                _reconcile_refunds(batch_size)
-                if reconciliation_enabled
-                else 0
-            )
-            if completed or expired or reconciled or refunds_reconciled:
-                logger.info(
-                    "Session worker cycle completed",
-                    extra={
-                        "calls_completed": completed,
-                        "accepted_sessions_expired": expired,
-                        "payments_reconciled": reconciled,
-                        "refunds_reconciled": refunds_reconciled,
-                    },
-                )
-            if time.monotonic() - last_heartbeat >= 60:
-                logger.info(
-                    "Session expiry worker heartbeat: expiry scans completed; poll_seconds=%s",
-                    poll_seconds,
-                )
+            completed = job()
+            if completed:
+                logger.info("Session worker job completed: job=%s count=%d", name, completed)
+            if name == "call_expiry" and time.monotonic() - last_heartbeat >= 60:
+                logger.info("Session expiry worker heartbeat: call expiry scan completed; poll_seconds=%s", interval)
                 last_heartbeat = time.monotonic()
-        except (GoogleAPICallError, HTTPException):
-            logger.exception("Session worker cycle failed")
         except Exception:
-            logger.exception("Unexpected session worker cycle error")
-        time.sleep(poll_seconds)
+            logger.exception("Session worker job failed: job=%s", name)
+            completed = 0
+        # Drain batches promptly without allowing a failing query to spin.
+        delay = 1 if completed >= batch_size else interval
+        time.sleep(max(1, delay - (time.monotonic() - started)))
+
+
+def run_worker() -> None:
+    batch_size = min(_positive_int("SESSION_WORKER_BATCH_SIZE", 50), 200)
+    payment_age = _positive_int("SESSION_RECONCILIATION_AGE_SECONDS", 300)
+    call_interval = min(_positive_int("SESSION_WORKER_POLL_SECONDS", 30), 60)
+    jobs = [
+        ("call_expiry", call_interval, lambda: _expire_calls(batch_size)),
+        ("session_expiry", _positive_int("SESSION_EXPIRY_SCAN_SECONDS", 60),
+         lambda: _expire_sessions(batch_size)),
+    ]
+    if os.getenv("CASHFREE_CLIENT_ID", "").strip() and os.getenv("CASHFREE_CLIENT_SECRET", "").strip():
+        jobs.extend([
+            ("payments", _positive_int("PAYMENT_RECONCILIATION_SECONDS", 300),
+             lambda: _reconcile_payments(batch_size, payment_age)),
+            ("refunds", _positive_int("REFUND_RECONCILIATION_SECONDS", 120),
+             lambda: _reconcile_refunds(batch_size)),
+        ])
+    # External Cashfree calls cannot delay paid-call expiry scans.
+    workers = [Thread(target=_run_periodic, args=(name, interval, batch_size, job), daemon=True)
+               for name, interval, job in jobs]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
 
 
 if __name__ == "__main__":

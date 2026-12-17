@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cta } from "@/components/shared/ui";
 import { backend, type SessionPayment } from "@/services/backend";
+
+import { listenForNotifications } from "@/services/chat";
+import { observeRefresh } from "@/services/observeRefresh";
 
 declare global {
   interface Window {
@@ -54,115 +57,138 @@ export function CashfreePayment({
 }) {
   const [phone, setPhone] = useState("");
   const [paymentId, setPaymentId] = useState<string>();
+  const [fallbackId, setFallbackId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const busyRef = useRef(false);
+  const fallbackAttempts = useRef(new Map<string, number>());
+  const paid = useRef(false);
   const onPaidRef = useRef(onPaid);
 
   useEffect(() => {
     onPaidRef.current = onPaid;
   }, [onPaid]);
 
+  const confirmPaid = useCallback(() => {
+    setFallbackId(undefined);
+    setProblem("");
+    if (!paid.current) {
+      paid.current = true;
+      onPaidRef.current();
+    }
+  }, []);
+
+  const applyPayment = useCallback((payment: SessionPayment) => {
+    setPaymentId(payment.payment_id);
+    switch (payment.payment_status) {
+      case "paid":
+        confirmPaid();
+        return true;
+      case "refunded":
+        setProblem("This payment has been refunded.");
+        break;
+      case "refund_pending":
+        setProblem(payment.refund_manual_review
+          ? "Your refund needs manual review. Please contact support."
+          : "Payment was received after the session closed. A refund is being processed.");
+        break;
+      case "expired":
+        setProblem("This checkout expired. Start a new payment attempt.");
+        break;
+      case "failed":
+        setProblem("The payment did not go through. You can try again.");
+        break;
+      default:
+        return false;
+    }
+    setFallbackId(undefined);
+    return true;
+  }, [confirmPaid]);
+
   useEffect(() => {
     let active = true;
-    let timer: number | undefined;
-    let attempts = 0;
-    async function verifyExisting() {
-      try {
-        const { items } = await backend.getSessionPayments(sessionId);
-        const existing = items[0];
-        if (!active || !existing) return;
+    const observer = observeRefresh(async () => {
+      const { items } = await backend.getSessionPayments(sessionId);
+      const existing = items[0];
+      if (!active || !existing) return;
+      if (!applyPayment(existing)) {
         setPaymentId(existing.payment_id);
-        if (existing.payment_status === "paid") {
-          onPaidRef.current();
-          return;
-        }
-        if (existing.payment_status === "refunded") {
-          setProblem("This payment has been refunded.");
-          return;
-        }
-        if (existing.payment_status === "refund_pending") {
-          setProblem(existing.refund_manual_review
-            ? "Your refund needs manual review. Please contact support."
-            : "Payment was received after the session closed. A refund is being processed.");
-          return;
-        }
-        if (existing.payment_status === "expired") {
-          setProblem("This checkout expired. Start a new payment attempt.");
-          return;
-        }
-        const verified = await backend.verifySessionPayment(sessionId, existing.payment_id);
-        if (!active) return;
-        if (verified.payment_status === "paid") {
-          onPaidRef.current();
-        } else if (verified.payment_status === "refunded") {
-          setProblem("This payment has been refunded.");
-        } else if (verified.payment_status === "refund_pending") {
-          setProblem(verified.refund_manual_review
-            ? "Your refund needs manual review. Please contact support."
-            : "Payment was received after the session closed. A refund is being processed.");
-        } else if (verified.payment_status === "expired") {
-          setProblem("This checkout expired. Start a new payment attempt.");
-        } else if (verified.payment_status === "failed") {
-          setProblem("The payment did not go through. You can try again.");
-        } else if (attempts++ < 5) {
-          timer = window.setTimeout(() => void verifyExisting(), 3000);
-        }
-      } catch (error) {
-        if (active) setProblem(error instanceof Error ? error.message : "Could not load payment status.");
+        if (!busyRef.current && !paid.current) setFallbackId(existing.payment_id);
       }
+    }, (error) => setProblem(error instanceof Error ? error.message : "Could not load payment status."));
+    const stop = listenForNotifications({
+      onConnect: observer.refresh,
+      onSessionSync: observer.refresh,
+      onSessionStatus: (event) => {
+        if (event.session_id !== sessionId) return;
+        if (event.payment_status === "paid") confirmPaid();
+        else if (event.payment_status) observer.refresh();
+      },
+    });
+    observer.refresh();
+    window.addEventListener("online", observer.refresh);
+    return () => {
+      active = false;
+      stop();
+      observer.stop();
+      window.removeEventListener("online", observer.refresh);
+    };
+  }, [sessionId, applyPayment, confirmPaid]);
+
+  useEffect(() => {
+    if (!fallbackId || status === "paid" || status === "refunded" || status === "refund_pending") return;
+    let active = true;
+    const id = fallbackId;
+    let attempts = fallbackAttempts.current.get(id) ?? 0;
+    if (attempts >= 4) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule() {
+      timer = setTimeout(() => void verify(), 5_000 * 2 ** attempts);
     }
-    void verifyExisting();
-    return () => { active = false; clearTimeout(timer); };
-  }, [sessionId]);
+    async function verify() {
+      attempts += 1;
+      fallbackAttempts.current.set(id, attempts);
+      try {
+        const verified = await backend.verifySessionPayment(sessionId, id);
+        if (!active || applyPayment(verified)) return;
+      } catch (error) {
+        if (!active) return;
+        if (attempts === 4) {
+          setProblem(error instanceof Error ? error.message : "Could not verify payment.");
+          return;
+        }
+      }
+      if (attempts < 4) schedule();
+    }
+    schedule();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [applyPayment, fallbackId, sessionId, status]);
 
   async function checkout() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setProblem("");
+    setFallbackId(undefined);
     try {
       const order = await backend.createPayment(sessionId, phone, crypto.randomUUID());
       setPaymentId(order.payment_id);
-      let checkoutIssue = "";
       try {
         await loadCashfreeSdk();
         if (!window.Cashfree) throw new Error("Cashfree checkout is unavailable.");
         const cashfree = window.Cashfree({ mode: order.environment });
         await cashfree.checkout({ paymentSessionId: order.payment_session_id, redirectTarget: "_modal" });
       } catch (error) {
-        checkoutIssue = error instanceof Error ? error.message : "Cashfree checkout could not be opened.";
+        setProblem(error instanceof Error ? error.message : "Cashfree checkout could not be opened.");
       }
-      const attempts = checkoutIssue ? 1 : 12;
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
-        const verified = await backend.verifySessionPayment(sessionId, order.payment_id);
-        if (verified.payment_status === "paid") {
-          onPaid();
-          return;
-        }
-        if (verified.payment_status === "refunded") {
-          setProblem("This payment has been refunded.");
-          return;
-        }
-        if (verified.payment_status === "refund_pending") {
-          setProblem(verified.refund_manual_review
-            ? "Your refund needs manual review. Please contact support."
-            : "Payment was received after the session closed. A refund is being processed.");
-          return;
-        }
-        if (verified.payment_status === "expired") {
-          setProblem("This checkout expired. Start a new payment attempt.");
-          return;
-        }
-        if (verified.payment_status === "failed") {
-          setProblem("The payment did not go through. You can try again.");
-          return;
-        }
-        if (attempt + 1 < attempts) {
-          await new Promise((resolve) => window.setTimeout(resolve, 2000));
-        }
-      }
-      setProblem(checkoutIssue || "Payment is still processing. We’ll confirm it before allowing the call.");
+      if (!paid.current) setFallbackId(order.payment_id);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Could not start Cashfree checkout.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

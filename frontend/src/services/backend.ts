@@ -96,6 +96,7 @@ export type SessionStatus = "requested" | "accepted" | "active" | "completed" | 
 interface SessionResult { service_session_id: string; status: SessionStatus }
 
 export interface LiveSession extends SessionResult {
+  client_id: string;
   professional_id: string;
   session_type: CallMode | "chat";
   requested_at: string;
@@ -222,7 +223,7 @@ export function createBackend(deps: Deps) {
       return call(`/professionals?${query}`) as Promise<{ items: DirectoryProfile[]; next_cursor: string | null }>;
     },
     getDirectoryProfile: (id: string) => call(`/professionals/directory/${encodeURIComponent(id)}`) as Promise<DirectoryProfile>,
-    getPresence: (id: string) => call(`/presence/${encodeURIComponent(id)}`) as Promise<{ status: PresenceStatus }>,
+    getPresence: (id: string) => call(`/presence/${encodeURIComponent(id)}`) as Promise<{ status: PresenceStatus; availability_status: "available" | "away" }>,
     createSession: (id: string, mode: CallMode, durationMinutes: number) => call("/sessions", { method: "POST", body: JSON.stringify({ professional_id: id, session_type: mode, duration_minutes: durationMinutes }) }) as Promise<SessionResult>,
     getSession: (id: string) => call(`/sessions/${encodeURIComponent(id)}`) as Promise<LiveSession>,
     createPayment: (sessionId: string, phone: string, idempotencyKey: string) => call(`/sessions/${encodeURIComponent(sessionId)}/payments`, {

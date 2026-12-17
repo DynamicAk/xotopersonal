@@ -10,8 +10,9 @@ import { Avatar, ghost, Offline } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
 import { useChatProfessionals } from "@/hooks/useChatProfessionals";
 import { usePhoneBack } from "@/hooks/usePhoneBack";
-import { chatPresenceLabel, listChatConversations, listenForChatRequests, requestChat, type ChatConversation, type ChatProfessional } from "@/services/chat";
+import { chatPresenceLabel, listChatConversations, listenForNotifications, requestChat, type ChatConversation, type ChatProfessional } from "@/services/chat";
 import { peerOf } from "@/services/chat-room";
+import { observeRefresh } from "@/services/observeRefresh";
 import { requestServiceCall } from "@/services/rtc";
 import { getUser } from "@/services/user";
 
@@ -54,20 +55,34 @@ export function MemberChats() {
 
   useEffect(() => {
     let active = true;
-    listChatConversations().then(
-      (items) => {
-        if (!active) return;
-        setChats(items);
-        // Nobody to talk to yet: start on the people, not an empty list.
-        if (items.length === 0) setTab("people");
-      },
-      () => active && setProblem("Your chats could not be loaded."),
-    ).finally(() => active && setLoading(false));
-    // An accept or decline arrives over the socket; the interval is the fallback if it drops.
-    const stop = listenForChatRequests(() => void reload(), () => {});
-    const interval = window.setInterval(() => void reload(), 30_000);
-    return () => { active = false; stop(); window.clearInterval(interval); };
-  }, [reload]);
+    let initial = true;
+    const observer = observeRefresh(async () => {
+      const items = await listChatConversations();
+      if (!active) return;
+      setChats(items);
+      if (initial && items.length === 0) setTab("people");
+      initial = false;
+      setLoading(false);
+      setProblem("");
+    }, () => {
+      setProblem("Your chats could not be loaded.");
+      setLoading(false);
+    });
+    const stop = listenForNotifications({
+      onChatSync: observer.refresh,
+      onChatRequest: observer.refresh,
+      onChatStatus: observer.refresh,
+      onConnect: observer.refresh,
+    });
+    observer.refresh();
+    window.addEventListener("focus", observer.refresh);
+    return () => {
+      active = false;
+      stop();
+      observer.stop();
+      window.removeEventListener("focus", observer.refresh);
+    };
+  }, []);
 
   const me = getUser()?.chatUserId ?? getUser()?.uid;
   const needle = query.trim().toLowerCase();
@@ -99,11 +114,11 @@ export function MemberChats() {
     }
   }
 
-  async function call(p: ChatProfessional, type: "audio" | "video") {
+  async function call(p: ChatProfessional, type: "audio" | "video", duration: number) {
     setBusy(`${type}:${p.id}`);
     setActionProblem("");
     try {
-      const session = await requestServiceCall(p.id, type);
+      const session = await requestServiceCall(p.id, type, duration);
       router.push(`/therapy/voice/${encodeURIComponent(session.service_session_id)}`);
     } catch (error) {
       setActionProblem(error instanceof Error ? error.message : "Could not request a call.");
@@ -217,7 +232,7 @@ export function MemberChats() {
                 <ArrowLeft aria-hidden className="size-4" />Back
               </button>
               <PersonSheet key={person.id} as="h2" person={person} busy={busy.endsWith(person.id) ? (busy.split(":")[0] as Way) : ""} problem={actionProblem}
-                disabled={!!busy} onWay={(way) => void (way === "chat" ? sendRequest(person) : call(person, way))} />
+                disabled={!!busy} onWay={(way, duration) => void (way === "chat" ? sendRequest(person) : call(person, way, duration))} />
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-8 lg:px-10">

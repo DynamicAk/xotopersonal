@@ -14,7 +14,6 @@ from firebase import db
 from routes.auth import current_user, require_roles
 from routes.professionals import approved, public_profile
 from routes.presence import professional_presence
-from sockets.manager import emit_to_user
 
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -101,6 +100,7 @@ def _directory_presence(uid: str, profile: dict) -> str:
 def list_chat_professionals(
     limit: int = Query(100, ge=1, le=100),
     cursor: str | None = None,
+    realtime: bool = False,
     user=Depends(current_user),
 ):
     query = profiles.where(
@@ -113,11 +113,16 @@ def list_chat_professionals(
 
     try:
         documents = list(query.limit(limit + 1).stream())
+        page = documents[:limit]
+        accounts = {
+            snapshot.id: snapshot.to_dict() or {}
+            for snapshot in db.get_all([users.document(document.id) for document in page])
+        } if page else {}
         items = []
         online_candidates = []
-        for document in documents[:limit]:
+        for document in page:
             profile = document.to_dict() or {}
-            account = users.document(document.id).get().to_dict() or {}
+            account = accounts.get(document.id, {})
             if (
                 account.get("role") != "professional"
                 or account.get("account_status") != "active"
@@ -145,7 +150,13 @@ def list_chat_professionals(
                     else "away",
                 }
             )
-            if profile.get("availability_status") == "available" and not profile.get("reservation"):
+            if realtime:
+                items[-1]["presence_status"] = (
+                    "busy" if profile.get("reservation")
+                    else "away" if profile.get("availability_status") != "available"
+                    else "unknown"
+                )
+            elif profile.get("availability_status") == "available" and not profile.get("reservation"):
                 online_candidates.append((items[-1], profile))
             else:
                 items[-1]["presence_status"] = _directory_presence(document.id, profile)
@@ -166,7 +177,7 @@ def list_chat_professionals(
 
 
 @router.get("/professionals/{professional_id}")
-def get_chat_professional(professional_id: str, user=Depends(current_user)):
+def get_chat_professional(professional_id: str, realtime: bool = False, user=Depends(current_user)):
     if (
         not professional_id
         or professional_id in {".", ".."}
@@ -203,12 +214,14 @@ def get_chat_professional(professional_id: str, user=Depends(current_user)):
         "availability_status": profile.get("availability_status")
         if profile.get("availability_status") in {"available", "away"}
         else "away",
-        "presence_status": _directory_presence(professional_id, profile),
+        "presence_status": (
+            "unknown" if realtime else _directory_presence(professional_id, profile)
+        ),
     }
 
 
 @router.post("/conversations", status_code=201)
-async def request_chat(body: ChatRequest, user=Depends(require_roles("user"))):
+def request_chat(body: ChatRequest, user=Depends(require_roles("user"))):
     professional_id = body.professional_id
     if (
         professional_id in {".", ".."}
@@ -287,16 +300,6 @@ async def request_chat(body: ChatRequest, user=Depends(require_roles("user"))):
     except GoogleAPICallError as error:
         raise HTTPException(503, "Could not create the chat request") from error
 
-    if conversation["request_status"] == "requested":
-        await emit_to_user(
-            professional_id,
-            "chat_request",
-            {
-                "conversation_id": conversation_id,
-                "requester_id": user["uid"],
-                "requested_at": conversation["requested_at"],
-            },
-        )
     return {"conversation": conversation}
 
 
@@ -344,7 +347,7 @@ def list_chat_requests(user=Depends(require_roles("professional"))):
             raise HTTPException(403, "Approved and verified professional required")
         snapshots = conversations.where(
             filter=FieldFilter("professional_id", "==", user["uid"])
-        ).stream()
+        ).where(filter=FieldFilter("request_status", "==", "requested")).stream()
         pending = []
         for snapshot in snapshots:
             data = snapshot.to_dict() or {}
@@ -361,7 +364,7 @@ def list_chat_requests(user=Depends(require_roles("professional"))):
 
 
 @router.post("/conversations/{conversation_id}/end")
-async def end_chat(conversation_id: str, body: ChatRequestVersion, user=Depends(current_user)):
+def end_chat(conversation_id: str, body: ChatRequestVersion, user=Depends(current_user)):
     if not CONVERSATION_ID.fullmatch(conversation_id):
         raise HTTPException(404, "Conversation not found")
     ref = conversations.document(conversation_id)
@@ -386,18 +389,11 @@ async def end_chat(conversation_id: str, body: ChatRequestVersion, user=Depends(
     except GoogleAPICallError as error:
         raise HTTPException(503, "Could not end the chat") from error
 
-    await _notify_chat_status(conversation)
     return {"conversation": conversation}
 
 
-async def _notify_chat_status(conversation):
-    event = {field: conversation[field] for field in ("conversation_id", "status", "request_status", "requested_at")}
-    for uid in conversation["participants"]:
-        await emit_to_user(uid, "chat_status", event)
-
-
 @router.post("/conversations/{conversation_id}/respond")
-async def respond_to_chat_request(
+def respond_to_chat_request(
     conversation_id: str,
     decision: ChatDecision,
     user=Depends(require_roles("professional")),
@@ -447,5 +443,4 @@ async def respond_to_chat_request(
     except GoogleAPICallError as error:
         raise HTTPException(503, "Could not update the chat request") from error
 
-    await _notify_chat_status(conversation)
     return {"conversation": conversation}

@@ -23,25 +23,6 @@ export function ChatProfessionalDirectory() {
   const [callBusyId, setCallBusyId] = useState("");
   const [durationInput, setDurationInput] = useState("15");
 
-  useEffect(() => {
-    let active = true;
-    listChatProfessionals().then(
-      (items) => {
-        if (active) {
-          setProfessionals(items);
-          setProblem("");
-        }
-      },
-      (error: unknown) => {
-        if (active) setProblem(error instanceof Error ? error.message : "Could not load professionals.");
-      },
-    ).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, [attempt]);
   const [failedId, setFailedId] = useState("");
 
   async function requestCall(professionalId: string, sessionType: "audio" | "video") {

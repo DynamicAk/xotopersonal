@@ -1,16 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { card, cta, ghost } from "@/components/shared/ui";
-import {
-  listenForVoiceCallEvents,
-} from "@/services/chat";
-import {
-  listVoiceCallRequests,
-  respondToVoiceCall,
-  type VoiceCallSession,
-} from "@/services/rtc";
+import { useLiveSessions } from "@/hooks/useLiveSessions";
+import { backend, type LiveSession } from "@/services/backend";
 
 const requestedAt = (value: string) =>
   new Date(value).toLocaleString("en-IN", {
@@ -23,54 +17,29 @@ const requestedAt = (value: string) =>
 
 export function IncomingVoiceCallRequests() {
   const router = useRouter();
-  const [requests, setRequests] = useState<VoiceCallSession[]>([]);
+  const { items, error, refresh, updateStatus } = useLiveSessions(true);
+  const requests = items?.filter((item) => item.status === "requested" && item.session_type !== "chat") ?? [];
+  const answering = useRef(false);
   const [problem, setProblem] = useState("");
   const [busyId, setBusyId] = useState("");
 
-  useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      try {
-        const items = await listVoiceCallRequests();
-        if (active) {
-          setRequests(items);
-          setProblem("");
-        }
-      } catch (error) {
-        if (active) setProblem(error instanceof Error ? error.message : "Could not load call requests.");
-      }
-    };
-    void refresh();
-    const stopListening = listenForVoiceCallEvents({
-      onRequest: () => void refresh(),
-      onStatus: () => void refresh(),
-      onError: (error) => {
-        if (active) setProblem(error.message);
-      },
-    });
-    const interval = window.setInterval(() => void refresh(), 30_000);
-    return () => {
-      active = false;
-      stopListening();
-      window.clearInterval(interval);
-    };
-  }, []);
-
-  async function answer(request: VoiceCallSession, accept: boolean) {
+  async function answer(request: LiveSession, accept: boolean) {
+    if (answering.current) return;
+    answering.current = true;
     setBusyId(request.service_session_id);
     setProblem("");
     try {
-      const session = await respondToVoiceCall(request.service_session_id, accept);
-      setRequests((current) =>
-        current.filter((item) => item.service_session_id !== request.service_session_id),
-      );
+      const session = await backend.answerSession(request.service_session_id, accept ? "accept" : "reject");
+      updateStatus(request.service_session_id, session.status);
       if (accept) {
         router.push(`/therapy/voice/${encodeURIComponent(session.service_session_id)}`);
       }
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Could not update this voice call request.");
     } finally {
+      answering.current = false;
       setBusyId("");
+      refresh();
     }
   }
 
@@ -87,10 +56,10 @@ export function IncomingVoiceCallRequests() {
           </span>
         )}
       </div>
-      {problem && <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>}
+      {(problem || error) && <p role="alert" className="text-sm font-bold text-destructive">{problem || error}</p>}
       {requests.length === 0 ? (
         <p className={`${card} text-sm text-muted-foreground`}>
-          {problem ? "Call requests could not be refreshed." : "New audio and video call requests will appear here."}
+          {(problem || error) ? "Call requests could not be refreshed." : "New audio and video call requests will appear here."}
         </p>
       ) : (
         <ul className="space-y-2" aria-live="polite">

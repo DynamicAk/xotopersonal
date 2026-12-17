@@ -470,16 +470,17 @@ def list_session_payments(session_id: str, user=Depends(require_roles("user"))):
     return {"items": [_safe_payment(payment_id, payment)]}
 
 
-def _refresh_payment_from_cashfree(payment_id):
+def _refresh_payment_from_cashfree(payment_id, payment=None):
     payment_ref = payments.document(payment_id)
-    payment = payment_ref.get().to_dict()
+    if payment is None:
+        payment = payment_ref.get().to_dict()
     if not payment or payment.get("provider") != "cashfree":
         raise HTTPException(404, "Payment not found")
     order_id = payment.get("provider_order_id")
     if not isinstance(order_id, str):
         raise HTTPException(409, "Payment has no Cashfree order")
 
-    if payment.get("payment_status") == "refunded":
+    if payment.get("payment_status") in {"paid", "refunded", "refund_pending"}:
         return payment
 
     try:
@@ -511,9 +512,9 @@ def _refresh_payment_from_cashfree(payment_id):
         _touch_payment_check(payment_ref)
         return payment
 
-    result = _process_gateway_payment(payment_id, details)
+    result = _process_gateway_payment(payment_id, details, payment=payment)
     _touch_payment_check(payment_ref)
-    return payment_ref.get().to_dict() or result
+    return result
 
 
 def _record_refund_problem(payment_id, claimed, message, *, manual=False):
@@ -799,14 +800,15 @@ def verify_session_payment(
     payment_id: str,
     user=Depends(require_roles("user")),
 ):
-    _get_owned_payment(session_id, payment_id, user["uid"])
-    payment = _refresh_payment_from_cashfree(payment_id)
+    _, payment = _get_owned_payment(session_id, payment_id, user["uid"])
+    payment = _refresh_payment_from_cashfree(payment_id, payment)
     return _safe_payment(payment_id, payment)
 
 
-def _process_gateway_payment(payment_id, actual, event_type=None):
+def _process_gateway_payment(payment_id, actual, event_type=None, *, payment=None):
     payment_ref = payments.document(payment_id)
-    payment = payment_ref.get().to_dict()
+    if payment is None:
+        payment = payment_ref.get().to_dict()
 
     if not payment or payment.get("provider") != "cashfree":
         raise HTTPException(404, "Payment not found")
@@ -1079,5 +1081,8 @@ async def cashfree_webhook(request: Request):
         "GET",
         f"/orders/{order_id}/payments/{gateway_payment_id}",
     )
-    await run_in_threadpool(_process_gateway_payment, payment_id, actual, event.get("type"))
+    await run_in_threadpool(
+        _process_gateway_payment, payment_id, actual, event.get("type"),
+        payment=documents[0].to_dict(),
+    )
     return {"status": "accepted"}

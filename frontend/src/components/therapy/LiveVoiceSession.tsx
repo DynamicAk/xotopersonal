@@ -31,6 +31,7 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
   const [rejoining, setRejoining] = useState(false);
   const [callKey, setCallKey] = useState(0);
   const loadingRef = useRef(false);
+  const pendingRefresh = useRef<(() => Promise<void>) | null>(null);
   const tokenRef = useRef(false);
 
   // Calculate remaining paid time in seconds
@@ -41,8 +42,11 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
     return Math.max(0, Math.floor((callEndsAt - Date.now()) / 1000));
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (loadingRef.current) return;
+  const refresh = useCallback(async function refreshSession(ensureFresh = false) {
+    if (loadingRef.current) {
+      if (ensureFresh) pendingRefresh.current = refreshSession;
+      return;
+    }
     loadingRef.current = true;
     try {
       const current = await getVoiceCallSession(sessionId);
@@ -78,6 +82,9 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
     } finally {
       loadingRef.current = false;
       setLoading(false);
+      const next = pendingRefresh.current;
+      pendingRefresh.current = null;
+      if (next) void next();
     }
   }, [sessionId]);
 
@@ -104,24 +111,24 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     // Initial session data
-    void refresh();
+    const initial = window.setTimeout(() => void refresh(), 0);
 
     // Listen for real-time call events
     const stopListening = listenForVoiceCallEvents({
       onRequest: (data) => {
         if (data.session_id === sessionId) {
-          void refresh();
+          void refresh(true);
         }
       },
 
       onStatus: (data) => {
         if (data.session_id === sessionId) {
-          void refresh();
+          void refresh(true);
         }
       },
 
       onConnect: () => {
-        void refresh();
+        void refresh(true);
       },
 
       onError: (error) => {
@@ -138,7 +145,9 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
 
     // Cleanup
     return () => {
+      window.clearTimeout(initial);
       window.clearInterval(interval);
+      pendingRefresh.current = null;
       window.removeEventListener("focus", onFocus);
       stopListening();
     };
@@ -325,7 +334,7 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
             amountPaise={session.pricing_snapshot.amount_paise}
             status={session.payment_status}
             refundManualReview={session.refund_manual_review}
-            onPaid={() => void refresh()}
+            onPaid={() => void refresh(true)}
           />
           {session.payment_status !== "refund_pending" && (
             <button

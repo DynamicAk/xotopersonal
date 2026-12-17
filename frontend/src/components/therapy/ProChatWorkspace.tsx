@@ -1,5 +1,7 @@
 "use client";
 
+import { observeRefresh } from "@/services/observeRefresh";
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageSquare, Phone, Search, Video } from "lucide-react";
@@ -13,8 +15,7 @@ import { usePhoneBack } from "@/hooks/usePhoneBack";
 import { backend, type LiveSession } from "@/services/backend";
 import {
   listChatConversations,
-  listenForChatRequests,
-  listenForVoiceCallEvents,
+  listenForNotifications,
   respondToChatRequest,
   type ChatConversation,
 } from "@/services/chat";
@@ -78,41 +79,31 @@ export function ProChatWorkspace() {
 
   useEffect(() => {
     let active = true;
-    const reload = () => {
-      void listChatConversations().then(
-        (items) => {
-          if (!active) return;
-          setConversations(items);
-          setChatProblem("");
-          setLoadingChats(false);
-        },
-        (error: unknown) => {
-          if (!active) return;
-          setChatProblem(error instanceof Error ? error.message : "Could not load chat requests.");
-          setLoadingChats(false);
-        },
-      );
-    };
-    reload();
-    const stopChatSocket = listenForChatRequests(
-      reload,
-      (error) => active && setChatProblem(error.message),
-    );
-    const stopVoiceSocket = listenForVoiceCallEvents({
-      onRequest: () => refreshSessions(),
-      onStatus: () => refreshSessions(),
-      onError: (error) => {
-        if (active) setSessionProblem(error.message);
-      },
+    const observer = observeRefresh(async () => {
+      const items = await listChatConversations();
+      if (!active) return;
+      setConversations(items);
+      setChatProblem("");
+      setLoadingChats(false);
+    }, (error) => {
+      setChatProblem(error instanceof Error ? error.message : "Could not load chat requests.");
+      setLoadingChats(false);
     });
-    const interval = window.setInterval(reload, 30_000);
+    const stop = listenForNotifications({
+      onChatSync: observer.refresh,
+      onChatRequest: observer.refresh,
+      onChatStatus: observer.refresh,
+      onConnect: observer.refresh,
+    });
+    observer.refresh();
+    window.addEventListener("focus", observer.refresh);
     return () => {
       active = false;
-      stopChatSocket();
-      stopVoiceSocket();
-      window.clearInterval(interval);
+      stop();
+      observer.stop();
+      window.removeEventListener("focus", observer.refresh);
     };
-  }, [refreshSessions]);
+  }, []);
 
   async function answerChat(conversation: ChatConversation, accept: boolean) {
     setBusyChatId(conversation.id);

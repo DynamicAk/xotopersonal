@@ -8,6 +8,8 @@ import { useOnline } from "@/hooks/useOnline";
 import { ProChatWorkspace } from "@/components/therapy/ProChatWorkspace";
 import { backend, type PresenceStatus } from "@/services/backend";
 import { demoAuth } from "@/services/firebase";
+import { observeRefresh } from "@/services/observeRefresh";
+import { subscribeDirectoryPresence } from "@/services/presence";
 import { getUser } from "@/services/user";
 import { saveAvailability, savedAvailability } from "@/services/pro";
 
@@ -50,30 +52,36 @@ function LiveToday({ uid }: { uid: string }) {
   useEffect(() => {
     if (!connected || saving) return;
     let active = true;
-    let pending = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function load() {
-      if (!active || pending) return;
-      clearTimeout(timer);
-      pending = true;
-      try {
-        const result = await backend.getPresence(uid);
-        if (active) {
-          setPresence(result.status);
-          setAvailability(result.availability_status);
-          setPresenceError("");
-        }
-      } catch (problem) {
-        if (active) { setPresence(undefined); setPresenceError(failure(problem)); }
-      } finally {
-        pending = false;
-        if (active) timer = setTimeout(() => { void load(); }, 5000);
+    let live = false;
+    const observer = observeRefresh(async () => {
+      if (live) return;
+      const result = await backend.getPresence(uid);
+      if (active && !live) {
+        setPresence(result.status);
+        setAvailability(result.availability_status);
+        setPresenceError("");
       }
-    }
-    const refresh = () => void load();
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => { active = false; clearTimeout(timer); window.removeEventListener("focus", refresh); };
+    }, (problem) => {
+      if (!live) setPresenceError(failure(problem));
+    });
+    const stop = subscribeDirectoryPresence(uid, (status, available) => {
+      live = status !== "unknown";
+      if (status !== "unknown") {
+        setPresence(status);
+        if (available !== undefined) setAvailability(available ? "available" : "away");
+        setPresenceError("");
+      } else {
+        observer.refresh();
+      }
+    });
+    observer.refresh();
+    window.addEventListener("focus", observer.refresh);
+    return () => {
+      active = false;
+      stop();
+      observer.stop();
+      window.removeEventListener("focus", observer.refresh);
+    };
   }, [connected, saving, uid]);
 
   async function changeAvailability(next: Availability) {
@@ -82,7 +90,6 @@ function LiveToday({ uid }: { uid: string }) {
     setError("");
     try {
       await backend.setAvailability(next);
-      setPresence(undefined);
       setAvailability(next);
     } catch (problem) {
       setError(failure(problem));

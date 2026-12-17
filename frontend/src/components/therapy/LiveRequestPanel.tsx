@@ -9,6 +9,9 @@ import { SlideCommit } from "@/components/ui/slide-commit";
 import { useOnline } from "@/hooks/useOnline";
 import { backend, type CallMode, type LiveSession, type PresenceStatus, type SessionStatus } from "@/services/backend";
 import { CALL_LABEL, canCancelRequest, LIVE_SESSION_LABEL, requestError, requestSeconds } from "@/services/liveSessions";
+import { listenForNotifications } from "@/services/chat";
+import { observeRefresh } from "@/services/observeRefresh";
+import { subscribeDirectoryPresence } from "@/services/presence";
 import { clock } from "@/services/sessions";
 
 const PRESENCE_LABEL: Record<PresenceStatus, string> = {
@@ -31,6 +34,8 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
   const [problem, setProblem] = useState("");
   const [statusError, setStatusError] = useState("");
   const locked = useRef(false);
+  const refreshSession = useRef<() => void>(() => {});
+  const deadline = session?.request_expires_at;
   const id = session?.service_session_id;
   const status = session?.status;
   const durationMinutes = Number(durationInput);
@@ -44,38 +49,67 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
   useEffect(() => {
     if (!online || modes.length === 0 || canCancel) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function load() {
-      try {
-        const result = await backend.getPresence(professionalId);
-        if (active) { setPresence(result.status); setPresenceError(""); }
-      } catch (error) {
-        if (active) { setPresence(undefined); setPresenceError(requestError(error)); }
-      } finally {
-        if (active) timer = setTimeout(() => { void load(); }, 5000);
+    let live = false;
+    const observer = observeRefresh(async () => {
+      if (live) return;
+      const result = await backend.getPresence(professionalId);
+      if (active && !live) {
+        setPresence(result.status);
+        setPresenceError("");
       }
-    }
-    void load();
-    return () => { active = false; clearTimeout(timer); };
+    }, (error) => {
+      if (!live) setPresenceError(requestError(error));
+    });
+    const stop = subscribeDirectoryPresence(professionalId, (status) => {
+      live = status !== "unknown";
+      if (status !== "unknown") {
+        setPresence(status);
+        setPresenceError("");
+      } else {
+        observer.refresh();
+      }
+    });
+    observer.refresh();
+    return () => {
+      active = false;
+      stop();
+      observer.stop();
+    };
   }, [canCancel, modes.length, online, professionalId]);
 
   useEffect(() => {
     if (!id || (!canCancel && !paymentUnresolved) || !online || busy) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function load(sessionId: string) {
-      try {
-        const result = await backend.getSession(sessionId);
-        if (active) { setSession(result); setStatusError(""); }
-      } catch (error) {
-        if (active) setStatusError(requestError(error));
-      } finally {
-        if (active) timer = setTimeout(() => { void load(sessionId); }, 3000);
+    const observer = observeRefresh(async () => {
+      const result = await backend.getSession(id);
+      if (active) {
+        setSession(result);
+        setStatusError("");
       }
-    }
-    void load(id);
-    return () => { active = false; clearTimeout(timer); };
-  }, [busy, canCancel, id, online, paymentUnresolved]);
+    }, (error) => setStatusError(requestError(error)));
+    refreshSession.current = observer.refresh;
+    const stop = listenForNotifications({
+      onSessionSync: observer.refresh,
+      onSessionStatus: (event) => {
+        if (event.session_id === id) observer.refresh();
+      },
+      onConnect: observer.refresh,
+      onDisconnect: observer.refresh,
+    });
+    observer.refresh();
+    window.addEventListener("focus", observer.refresh);
+    const expires = requested && deadline ? Date.parse(deadline) : NaN;
+    const timer = Number.isFinite(expires)
+      ? setTimeout(observer.refresh, Math.max(0, expires - Date.now() + 1_000))
+      : undefined;
+    return () => {
+      active = false;
+      stop();
+      observer.stop();
+      clearTimeout(timer);
+      window.removeEventListener("focus", observer.refresh);
+    };
+  }, [busy, canCancel, deadline, id, online, paymentUnresolved, requested]);
 
   /** True once the request is out, so a slide can show it landed or failed. */
   async function send(mode: CallMode): Promise<boolean> {
@@ -153,11 +187,7 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
           amountPaise={session.pricing_snapshot.amount_paise}
           status={session.payment_status}
           refundManualReview={session.refund_manual_review}
-          onPaid={() => {
-            void backend.getSession(id).then(setSession).catch((error: unknown) => {
-              setStatusError(requestError(error));
-            });
-          }}
+          onPaid={() => refreshSession.current()}
         />
       )}
       {status !== "accepted" && session?.payment_status === "refund_pending" && (

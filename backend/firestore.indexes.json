@@ -5,6 +5,14 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "request_expires_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "service_sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "meeting_provider", "order": "ASCENDING" },
         { "fieldPath": "call_ends_at", "order": "ASCENDING" }
       ]

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ChevronRight, MessageSquare, Phone, Video } from "lucide-react";
 import "@/app/rise.css";
 import { PersonLine, PersonPhoto } from "@/components/companions/PersonCard";
@@ -24,8 +25,11 @@ export function PersonSheet({ person, busy, problem, disabled, onWay, as: Title 
   busy: Way | "";
   problem?: string;
   disabled?: boolean;
-  onWay: (way: Way) => void;
+  onWay: (way: Way, duration: number) => void;
 }) {
+  const [duration, setDuration] = useState("15");
+  const minutes = Number(duration);
+  const validDuration = /^\d{1,3}$/.test(duration) && minutes >= 1 && minutes <= 180;
   const Sub = Title === "h1" ? "h2" : "h3";
   const first = person.display_name.split(" ")[0];
   const offered: Record<Way, boolean> = { chat: true, audio: person.audio_call_enabled, video: person.video_call_enabled };
@@ -40,6 +44,14 @@ export function PersonSheet({ person, busy, problem, disabled, onWay, as: Title 
       </div>
       <section aria-labelledby="ways" className="space-y-3">
         <Sub id="ways" className="text-lg font-semibold md:text-xl">How would you like to talk to {first}?</Sub>
+        {(offered.audio || offered.video) && (
+          <label className="flex items-center gap-2 text-sm font-medium">
+            Call duration (minutes)
+            <input className="w-20 rounded-lg border border-input px-2 py-1" type="number"
+              min={1} max={180} value={duration} disabled={disabled || !!busy}
+              onChange={(event) => setDuration(event.target.value)} />
+          </label>
+        )}
         <ul className="space-y-3">
           {WAYS.map(({ way, title, icon: Icon, line }) => {
             const on = offered[way];
@@ -47,7 +59,7 @@ export function PersonSheet({ person, busy, problem, disabled, onWay, as: Title 
             const sending = busy === way;
             return (
               <li key={way}>
-                <button type="button" disabled={!on || disabled || !!busy} onClick={() => onWay(way)}
+                <button type="button" disabled={!on || disabled || !!busy || (!primary && !validDuration)} onClick={() => onWay(way, minutes)}
                   className={`${row} ${on ? (primary ? "border-pop-ink bg-pop-ink text-white" : "border-border bg-card hover:border-pop-ink") : "border-border bg-muted text-muted-foreground"}`}>
                   <span aria-hidden className={`grid size-11 shrink-0 place-items-center rounded-full ${on ? (primary ? "bg-pop-sun text-pop-ink" : "bg-pop-sun/40 text-pop-ink") : "bg-background"}`}><Icon className="size-5" /></span>
                   <span className="min-w-0 flex-1">

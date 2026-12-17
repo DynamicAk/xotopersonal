@@ -22,6 +22,20 @@
           ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 10000"
         }
       }
+    },
+    "directory_availability": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true"
+      }
+    },
+    "directory_connections": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified === true && root.child('directory_availability').child($uid).exists()",
+        "$connectionId": {
+          ".write": "auth != null && auth.uid === $uid && (!newData.exists() || auth.token.role === 'professional')",
+          ".validate": "newData.val() === true"
+        }
+      }
     }
   }
 }

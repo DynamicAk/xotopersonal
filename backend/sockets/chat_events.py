@@ -9,7 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from firebase import db
 from routes.auth import current_user, verified_identity
 from routes.chat import get_conversation_data, _approved_professional
-from sockets.manager import user_room
+from sockets.manager import DIRECTORY_ROOM, user_room
 
 
 CONVERSATION_ID = re.compile(r"[a-f0-9]{64}\Z")

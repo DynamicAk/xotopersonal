@@ -1,5 +1,6 @@
 import { io, type Socket } from "socket.io-client";
-import { firebaseIdToken } from "./firebase.ts";
+import { onIdTokenChanged } from "firebase/auth";
+import { firebaseAuth, firebaseIdToken } from "./firebase.ts";
 import type { PresenceStatus } from "./backend.ts";
 
 const presenceLabels = {
@@ -72,7 +73,10 @@ type ServerToClientEvents = {
     session_id: string;
     requested_at: string;
   }) => void;
-  voice_call_status: (data: { session_id: string; status: string }) => void;
+  voice_call_status: (data: { session_id: string; status: string; payment_status?: string | null }) => void;
+  directory_changed: () => void;
+  session_sync_required: () => void;
+  chat_sync_required: () => void;
   receive_message: (message: BackendChatMessage) => void;
   chat_status: (data: {
     conversation_id: string;
@@ -215,11 +219,54 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   return body;
 }
 
+let directoryCache: { uid: string; expires: number; items: ChatProfessional[] } | undefined;
+let directoryRequest: { uid: string; version: number; result: Promise<ChatProfessional[]> } | undefined;
+let directoryVersion = 0;
+
+export function invalidateChatProfessionals() {
+  directoryCache = undefined;
+  directoryVersion += 1;
+}
+
 export async function listChatProfessionals(): Promise<ChatProfessional[]> {
+  const auth = firebaseAuth();
+  await auth.authStateReady();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in to see professionals.");
+  if (directoryCache?.uid === uid && directoryCache.expires > Date.now()) return directoryCache.items;
+  const version = directoryVersion;
+  if (directoryRequest?.uid === uid && directoryRequest.version === version) return directoryRequest.result;
+  const result = fetchChatProfessionals().then((items) => {
+    if (version === directoryVersion && auth.currentUser?.uid === uid) {
+      directoryCache = { uid, items, expires: Date.now() + 60_000 };
+    }
+    return items;
+  }).finally(() => {
+    if (directoryRequest?.result === result) directoryRequest = undefined;
+  });
+  directoryRequest = { uid, version, result };
+  return result;
+}
+
+const presenceFallbacks = new Map<string, Promise<ChatProfessional[]>>();
+
+export async function loadChatPresenceFallback(): Promise<ChatProfessional[]> {
+  const auth = firebaseAuth();
+  await auth.authStateReady();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in to see availability.");
+  const pending = presenceFallbacks.get(uid);
+  if (pending) return pending;
+  const result = fetchChatProfessionals(false).finally(() => presenceFallbacks.delete(uid));
+  presenceFallbacks.set(uid, result);
+  return result;
+}
+
+async function fetchChatProfessionals(realtime = true): Promise<ChatProfessional[]> {
   const professionals: ChatProfessional[] = [];
   let cursor: string | undefined;
   do {
-    const query = new URLSearchParams({ limit: "100" });
+    const query = new URLSearchParams({ limit: "100", realtime: String(realtime) });
     if (cursor) query.set("cursor", cursor);
     const body = await request(`/chat/professionals?${query}`);
     if (
@@ -238,8 +285,10 @@ export async function listChatProfessionals(): Promise<ChatProfessional[]> {
 
 export async function getChatProfessional(
   id: string,
+  realtime = false,
 ): Promise<ChatProfessional> {
-  const body = await request(`/chat/professionals/${encodeURIComponent(id)}`);
+  const query = realtime ? "?realtime=true" : "";
+  const body = await request(`/chat/professionals/${encodeURIComponent(id)}${query}`);
   if (!isProfessional(body)) {
     throw new Error("Chat API returned an invalid professional profile.");
   }
@@ -261,8 +310,21 @@ export async function requestChat(
   return body.conversation;
 }
 
+const chatLists = new Map<string, Promise<unknown>>();
+
+async function requestChatList(path: string): Promise<unknown> {
+  const auth = firebaseAuth();
+  await auth.authStateReady();
+  const key = JSON.stringify([auth.currentUser?.uid, path]);
+  const pending = chatLists.get(key);
+  if (pending) return pending;
+  const result = request(path).finally(() => chatLists.delete(key));
+  chatLists.set(key, result);
+  return result;
+}
+
 export async function listChatConversations(): Promise<ChatConversation[]> {
-  const body = await request("/chat/conversations");
+  const body = await requestChatList("/chat/conversations");
   if (
     !isRecord(body) ||
     !Array.isArray(body.items) ||
@@ -306,7 +368,7 @@ export async function endChatConversation(
 }
 
 export async function listChatRequests(): Promise<ChatConversation[]> {
-  const body = await request("/chat/requests");
+  const body = await requestChatList("/chat/requests");
   if (
     !isRecord(body) ||
     !Array.isArray(body.items) ||
@@ -334,35 +396,108 @@ export async function respondToChatRequest(
   return body.conversation;
 }
 
+type NotificationHandlers = {
+  onSessionSync?: () => void;
+  onSessionRequest?: ServerToClientEvents["voice_call_request"];
+  onSessionStatus?: ServerToClientEvents["voice_call_status"];
+  onChatSync?: () => void;
+  onChatRequest?: ServerToClientEvents["chat_request"];
+  onChatStatus?: ServerToClientEvents["chat_status"];
+  onDirectoryChange?: () => void;
+  onDisconnect?: () => void;
+  onConnect?: () => void;
+  onError?: (error: Error) => void;
+};
+
+const notificationSubscribers = new Set<NotificationHandlers>();
+let notificationSocket: ChatSocket | undefined;
+let stopNotificationAuth: (() => void) | undefined;
+
+export function listenForNotifications(handlers: NotificationHandlers) {
+  notificationSubscribers.add(handlers);
+  if (!notificationSocket) {
+    const notifyError = (error: Error) => {
+      for (const subscriber of notificationSubscribers) subscriber.onError?.(error);
+    };
+    const socket: ChatSocket = io(SOCKET_URL, {
+      autoConnect: false,
+      auth: (callback) => {
+        void firebaseIdToken().then(
+          (token) => callback({ token }),
+          (error: unknown) => {
+            notifyError(error instanceof Error ? error : new Error("Could not authenticate notifications."));
+            callback({ token: null });
+          },
+        );
+      },
+    });
+    notificationSocket = socket;
+    socket.on("connect", () => {
+      invalidateChatProfessionals();
+      for (const subscriber of notificationSubscribers) subscriber.onConnect?.();
+    });
+    socket.on("disconnect", () => {
+      for (const subscriber of notificationSubscribers) subscriber.onDisconnect?.();
+    });
+    socket.on("connect_error", notifyError);
+    socket.on("voice_call_request", (data) => {
+      for (const subscriber of notificationSubscribers) subscriber.onSessionRequest?.(data);
+    });
+    socket.on("voice_call_status", (data) => {
+      for (const subscriber of notificationSubscribers) subscriber.onSessionStatus?.(data);
+    });
+    socket.on("chat_request", (data) => {
+      for (const subscriber of notificationSubscribers) subscriber.onChatRequest?.(data);
+    });
+    socket.on("chat_status", (data) => {
+      for (const subscriber of notificationSubscribers) subscriber.onChatStatus?.(data);
+    });
+    socket.on("chat_sync_required", () => {
+      for (const subscriber of notificationSubscribers) subscriber.onChatSync?.();
+    });
+    socket.on("session_sync_required", () => {
+      for (const subscriber of notificationSubscribers) subscriber.onSessionSync?.();
+    });
+    socket.on("directory_changed", () => {
+      invalidateChatProfessionals();
+      for (const subscriber of notificationSubscribers) subscriber.onDirectoryChange?.();
+    });
+    try {
+      stopNotificationAuth = onIdTokenChanged(firebaseAuth(), (user) => {
+        socket.disconnect();
+        if (user?.emailVerified) socket.connect();
+      }, notifyError);
+    } catch (error) {
+      queueMicrotask(() => notifyError(error instanceof Error ? error : new Error("Notifications unavailable.")));
+    }
+  } else if (notificationSocket.connected) {
+    queueMicrotask(() => {
+      if (notificationSubscribers.has(handlers)) handlers.onConnect?.();
+    });
+  }
+
+  return () => {
+    notificationSubscribers.delete(handlers);
+    if (notificationSubscribers.size === 0) {
+      stopNotificationAuth?.();
+      stopNotificationAuth = undefined;
+      notificationSocket?.disconnect();
+      notificationSocket = undefined;
+    }
+  };
+}
+
 export function listenForChatRequests(
   onRequest: () => void,
   onError: (error: Error) => void,
 ) {
-  const socket: ChatSocket = io(SOCKET_URL, {
-    autoConnect: false,
-    auth: (callback) => {
-      void firebaseIdToken().then(
-        (token) => callback({ token }),
-        (error: unknown) =>
-          onError(
-            error instanceof Error
-              ? error
-              : new Error("Could not authenticate the chat connection."),
-          ),
-      );
-    },
-    reconnection: true,
-    reconnectionAttempts: Infinity,
+  return listenForNotifications({
+    onChatSync: onRequest,
+    onChatRequest: onRequest,
+    onChatStatus: onRequest,
+    onConnect: onRequest,
+    onError,
   });
-  socket.on("chat_request", onRequest);
-  socket.on("chat_status", onRequest);
-  socket.io.on("reconnect", onRequest);
-  socket.on("connect_error", onError);
-  socket.connect();
-  return () => {
-    socket.io.off("reconnect", onRequest);
-    socket.disconnect();
-  };
 }
 
 export type VoiceCallEventHandlers = {
@@ -373,32 +508,13 @@ export type VoiceCallEventHandlers = {
 };
 
 export function listenForVoiceCallEvents(handlers: VoiceCallEventHandlers) {
-  const socket: ChatSocket = io(SOCKET_URL, {
-    autoConnect: false,
-    auth: (callback) => {
-      void firebaseIdToken().then(
-        (token) => callback({ token }),
-        (error: unknown) =>
-          handlers.onError(
-            error instanceof Error
-              ? error
-              : new Error("Could not authenticate the voice connection."),
-          ),
-      );
-    },
-    reconnection: true,
-    reconnectionAttempts: Infinity,
+  return listenForNotifications({
+    onSessionSync: handlers.onConnect,
+    onSessionRequest: handlers.onRequest,
+    onSessionStatus: handlers.onStatus,
+    onConnect: handlers.onConnect,
+    onError: handlers.onError,
   });
-  socket.on("voice_call_request", handlers.onRequest);
-  socket.on("voice_call_status", handlers.onStatus);
-  socket.on("connect_error", handlers.onError);
-
-  socket.on("connect", () => {
-    handlers.onConnect?.();
-  });
-
-  socket.connect();
-  return () => socket.disconnect();
 }
 
 export function connectChat(

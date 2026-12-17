@@ -17,7 +17,6 @@ from agora_webhook_utils import kick_channel_participants
 from routes.auth import current_user, require_roles
 from routes.presence import get_presence
 from routes.professionals import approved
-from sockets.manager import emit_to_user
 from google.cloud.firestore_v1.base_query import FieldFilter
 from session_lifecycle import expired, matching_reservation, transition_allowed, REQUEST_TTL, ACCEPT_TTL, SIMULATION_TTL, TERMINAL, request_blocked
 
@@ -60,7 +59,7 @@ def valid_id(value):
 
 
 @router.post("", status_code=201)
-async def request_session(body: SessionRequest, request: Request, user=Depends(require_roles("user"))):
+def request_session(body: SessionRequest, request: Request, user=Depends(require_roles("user"))):
     if body.session_type == "chat" and not getattr(request.app.state, "day3_simulation", False):
         raise HTTPException(409, "Chat session testing is available only in development simulation")
     uid, pid = user["uid"], body.professional_id
@@ -68,20 +67,7 @@ async def request_session(body: SessionRequest, request: Request, user=Depends(r
     if uid == pid:
         raise HTTPException(400, "Cannot request your own service")
     with professional_lock(pid):
-        result = create_request(body, user)
-    if body.session_type == "audio":
-        requested_at = result.get("requested_at")
-        await emit_to_user(
-            pid,
-            "voice_call_request",
-            {
-                "session_id": result["service_session_id"],
-                "requested_at": requested_at.isoformat()
-                if isinstance(requested_at, datetime)
-                else requested_at,
-            },
-        )
-    return result
+        return create_request(body, user)
 
 
 def create_request(body, user):
@@ -115,7 +101,12 @@ def create_request(body, user):
             raise HTTPException(409, "A request for this professional and session type was already sent. Wait two minutes before requesting again.")
         # Support requests created before this gate was introduced; only needed on first use.
         if not previous:
-            legacy = sessions.where(filter=FieldFilter("client_id", "==", uid))
+            legacy = (
+                sessions.where(filter=FieldFilter("client_id", "==", uid))
+                .where(filter=FieldFilter("professional_id", "==", pid))
+                .where(filter=FieldFilter("session_type", "==", body.session_type))
+                .where(filter=FieldFilter("status", "==", "requested"))
+            )
             for item in legacy.stream(transaction=transaction):
                 existing = item.to_dict()
                 if existing.get("professional_id") == pid and existing.get("session_type") == body.session_type and existing.get("status") == "requested" and request_blocked(existing.get("request_expires_at"), now):
@@ -268,10 +259,12 @@ def read_session(session_id, user):
             p = profiles.document(data["professional_id"])
             profile = p.get(transaction=transaction).to_dict() or {}
             expire_write(transaction, ref, data, p, profile)
-            return True
-        return False
-    expired_session = run_transaction(read)
-    data = ref.get().to_dict()
+            return None
+        return data
+    data = run_transaction(read)
+    expired_session = data is None
+    if expired_session:
+        data = ref.get().to_dict()
     actor_for(data, user)
     if expired_session:
         logger.info(
@@ -337,14 +330,13 @@ def mutate(session_id, action, user, simulate=False):
     initial = ref.get().to_dict()
     actor_for(initial, user)
     with professional_lock(initial["professional_id"]):
-        return mutate_locked(session_id, action, user, simulate)
+        return mutate_locked(ref, initial, action, user, simulate)
 
 
-def mutate_locked(session_id, action, user, simulate=False):
-    ref = sessions.document(session_id)
+def mutate_locked(ref, initial, action, user, simulate=False):
+    session_id = ref.id
     # Presence is a best-effort availability signal, not the reservation lock.
     if action == "accept":
-        initial = ref.get().to_dict()
         actor = actor_for(initial, user)
         if actor != "professional":
             raise HTTPException(403, "Assigned professional required")
@@ -494,30 +486,20 @@ def mutate_locked(session_id, action, user, simulate=False):
     return {"service_session_id": session_id, "status": status}
 
 
-async def notify_session_participants(session_id: str, status: str):
-    data = sessions.document(session_id).get().to_dict() or {}
-    payload = {"session_id": session_id, "status": status}
-    for participant in (data.get("client_id"), data.get("professional_id")):
-        if isinstance(participant, str):
-            await emit_to_user(participant, "voice_call_status", payload)
-
 @router.post("/{session_id}/accept")
-async def accept_session(session_id: str, request: Request, user=Depends(require_roles("professional"))):
+def accept_session(session_id: str, request: Request, user=Depends(require_roles("professional"))):
     result = mutate(session_id, "accept", user, simulate=getattr(request.app.state, "day3_simulation", False) is True)
-    await notify_session_participants(session_id, result["status"])
     return result
 
 @router.post("/{session_id}/reject")
-async def reject_session(session_id: str, user=Depends(require_roles("professional"))):
+def reject_session(session_id: str, user=Depends(require_roles("professional"))):
     result = mutate(session_id, "reject", user)
-    await notify_session_participants(session_id, result["status"])
     return result
 
 
 @router.post("/{session_id}/cancel")
-async def cancel_session(session_id: str, user=Depends(current_user)):
+def cancel_session(session_id: str, user=Depends(current_user)):
     result = mutate(session_id, "cancel", user)
-    await notify_session_participants(session_id, result["status"])
     return result
 
 
@@ -529,7 +511,6 @@ def start_session(session_id: str, request: Request, user=Depends(require_roles(
 @router.post("/{session_id}/end")
 async def end_session(session_id: str, user=Depends(current_user)):
     result = mutate(session_id, "end", user)
-    await notify_session_participants(session_id, result["status"])
     session = sessions.document(session_id).get().to_dict() or {}
     logger.info(
         "Call ended by participant: session_id=%s status=%s reason=%s duration_seconds=%s",
