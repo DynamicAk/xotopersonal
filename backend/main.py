@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
+from firestore_reads import flush_read_estimates, read_scope
 import os
 import socketio
 import time
@@ -68,10 +70,20 @@ for origin in allowed_origins:
 @asynccontextmanager
 async def lifespan(_app):
     stop = start_change_feeds()
+
+    async def log_read_estimates():
+        while True:
+            await asyncio.sleep(60)
+            flush_read_estimates()
+
+    reporting = asyncio.create_task(log_read_estimates())
     try:
         yield
     finally:
+        reporting.cancel()
+        await asyncio.gather(reporting, return_exceptions=True)
         await stop()
+        flush_read_estimates()
 
 
 fastapi_app = FastAPI(title="Xoto Backend", lifespan=lifespan)
@@ -90,7 +102,8 @@ async def log_http_request(request, call_next):
     request_id = str(uuid.uuid4())
     started = time.perf_counter()
     try:
-        response = await call_next(request)
+        with read_scope(request=request):
+            response = await call_next(request)
     except Exception:
         route = request.scope.get("route")
         route_path = getattr(route, "path", "unmatched")

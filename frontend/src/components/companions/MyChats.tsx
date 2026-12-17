@@ -3,8 +3,9 @@
 import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Avatar } from "@/components/shared/ui";
-import { listChatConversations, listenForChatRequests, type ChatConversation } from "@/services/chat";
+import { useConversationPages } from "@/hooks/useConversationPages";
+import { Avatar, ghost } from "@/components/shared/ui";
+import { listenForChatRequests } from "@/services/chat";
 import { peerOf } from "@/services/chat-room";
 import { getUser } from "@/services/user";
 
@@ -13,19 +14,16 @@ import { getUser } from "@/services/user";
  * until there is one. Someone who answers chats sees only accepted ones: their waiting requests are listed to answer.
  */
 export function MyChats() {
-  const [chats, setChats] = useState<ChatConversation[]>([]);
+  const { items, refresh, loadMore, hasMore, loadingMore } = useConversationPages();
+  const me = getUser()?.chatUserId ?? getUser()?.uid;
+  const chats = items.filter((chat) => chat.request_status === "accepted" || !peerOf(chat, me).hosting);
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
     let active = true;
     const load = () => {
-      listChatConversations().then(
-        (items) => {
-          if (!active) return;
-          const me = getUser()?.chatUserId ?? getUser()?.uid;
-          setChats(items.filter((chat) => chat.request_status === "accepted" || !peerOf(chat, me).hosting));
-          setProblem("");
-        },
+      refresh().then(
+        () => { if (active) setProblem(""); },
         () => { if (active) setProblem("Your chats could not be loaded."); },
       );
     };
@@ -33,10 +31,10 @@ export function MyChats() {
     // Accepting or declining arrives over the socket; if it fails, the list above still loaded.
     const stop = listenForChatRequests(load, () => {});
     return () => { active = false; stop(); };
-  }, []);
+  }, [refresh]);
 
   if (problem) return <p role="alert" className="text-sm font-bold text-destructive">{problem}</p>;
-  if (!chats.length) return null;
+  if (!chats.length && !hasMore) return null;
 
   return (
     <section aria-labelledby="your-chats" className="space-y-2">
@@ -62,6 +60,9 @@ export function MyChats() {
           );
         })}
       </ul>
+      {hasMore && (
+        <button type="button" className={ghost} disabled={loadingMore} onClick={() => void loadMore(setProblem)}>Load more chats</button>
+      )}
     </section>
   );
 }

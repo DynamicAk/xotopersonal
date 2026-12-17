@@ -10,7 +10,8 @@ from routes import chat
 class Snapshot:
     def __init__(self, snapshot_id, data):
         self.id = snapshot_id
-        self.data = data
+        self.data = {"participants": [data.get("user_id"), data.get("professional_id")],
+                     "status": "inactive", "updated_at": data.get("responded_at", data["requested_at"]), **data}
 
     def to_dict(self):
         return self.data
@@ -20,13 +21,33 @@ class Query:
     def __init__(self, snapshots):
         self.snapshots = snapshots
         self.filters = []
+        self.orders = []
+        self.maximum = None
 
     def where(self, *, filter):
-        self.filters.append(filter)
+        narrowed = Query(self.snapshots)
+        narrowed.filters = [*self.filters, filter]
+        return narrowed
+
+    def order_by(self, field, direction):
+        self.orders.append((field, direction))
+        return self
+
+    def limit(self, maximum):
+        self.maximum = maximum
         return self
 
     def stream(self):
-        return iter(self.snapshots)
+        rows = [row for row in self.snapshots if all(
+            condition.value in row.data.get(condition.field_path, [])
+            if condition.op_string == "array_contains"
+            else row.data.get(condition.field_path) == condition.value
+            for condition in self.filters
+        )]
+        for field, direction in reversed(self.orders):
+            rows.sort(key=lambda row: row.id if field == "__name__" else row.data[field],
+                      reverse=direction == "DESCENDING")
+        return iter(rows[:self.maximum])
 
 
 class ChatRequestListTests(unittest.TestCase):
@@ -76,18 +97,15 @@ class ChatRequestListTests(unittest.TestCase):
             patch.object(chat, "conversations", query),
             patch.object(chat, "_approved_professional", return_value=True),
         ):
-            result = chat.list_chat_requests({"uid": "professional-1"})
+            result = chat.list_chat_requests(limit=50, cursor=None, user={"uid": "professional-1"})
 
         self.assertEqual([item["id"] for item in result["items"]], ["earlier", "later"])
-        self.assertEqual(
-            [(field.field_path, field.op_string, field.value) for field in query.filters],
-            [("professional_id", "==", "professional-1"), ("request_status", "==", "requested")],
-        )
+        self.assertIsNone(result["next_cursor"])
 
     def test_requires_an_approved_professional(self):
         with patch.object(chat, "_approved_professional", return_value=False):
             with self.assertRaises(HTTPException) as error:
-                chat.list_chat_requests({"uid": "professional-1"})
+                chat.list_chat_requests(limit=50, cursor=None, user={"uid": "professional-1"})
 
         self.assertEqual(error.exception.status_code, 403)
 
@@ -160,13 +178,13 @@ class ChatRequestListTests(unittest.TestCase):
             ]
         )
         with patch.object(chat, "conversations", query):
-            result = chat.list_chat_conversations({"uid": "professional-1"})
+            result = chat.list_chat_conversations(limit=50, cursor=None, user={"uid": "professional-1"})
 
         self.assertEqual(
             [item["id"] for item in result["items"]],
             ["pending-1", "accepted-newer", "accepted-older"],
         )
-        self.assertEqual(len(query.filters), 1)
+        self.assertIsNone(result["next_cursor"])
 
 
 if __name__ == "__main__":

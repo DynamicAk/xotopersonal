@@ -1,3 +1,4 @@
+import { compareChatPosition } from "./chat-room.ts";
 import { io, type Socket } from "socket.io-client";
 import { onIdTokenChanged } from "firebase/auth";
 import { firebaseAuth, firebaseIdToken } from "./firebase.ts";
@@ -49,11 +50,15 @@ export type BackendChatMessage = {
   is_deleted: boolean;
 };
 
+type MessageCursor = { at: string; id: string };
+type HistoryRequest = { conversation_id: string; after?: MessageCursor; before?: MessageCursor };
+
 type JoinResponse = {
   error?: string;
   request_status?: ChatConversation["request_status"];
   conversation?: ChatConversation;
   messages?: BackendChatMessage[];
+  has_more?: boolean;
 };
 
 type SendResponse = {
@@ -77,6 +82,7 @@ type ServerToClientEvents = {
   directory_changed: () => void;
   session_sync_required: () => void;
   chat_sync_required: () => void;
+  chat_access_changed: (data: { conversation_id: string }) => void;
   receive_message: (message: BackendChatMessage) => void;
   chat_status: (data: {
     conversation_id: string;
@@ -94,9 +100,10 @@ type ServerToClientEvents = {
 
 type ClientToServerEvents = {
   join_conversation: (
-    data: { conversation_id: string },
+    data: HistoryRequest,
     acknowledge: (response: JoinResponse) => void,
   ) => void;
+  conversation_history: (data: HistoryRequest, acknowledge: (response: JoinResponse) => void) => void;
   send_message: (
     data: {
       conversation_id: string;
@@ -114,6 +121,7 @@ type ChatSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 export type ChatConnectionHandlers = {
   onConnectionChange: (connected: boolean) => void;
   onHistory: (messages: BackendChatMessage[]) => void;
+  onOlderChange?: (hasOlder: boolean) => void;
   onMessage: (message: BackendChatMessage) => void;
   onStatus: (status: string) => void;
   onTyping: (typing: boolean) => void;
@@ -122,6 +130,7 @@ export type ChatConnectionHandlers = {
 
 export type ChatConnection = {
   send: (message: string, messageId: string) => Promise<BackendChatMessage>;
+  loadOlder: () => Promise<void>;
   startTyping: () => void;
   stopTyping: () => void;
   close: () => void;
@@ -323,16 +332,21 @@ async function requestChatList(path: string): Promise<unknown> {
   return result;
 }
 
-export async function listChatConversations(): Promise<ChatConversation[]> {
-  const body = await requestChatList("/chat/conversations");
-  if (
-    !isRecord(body) ||
-    !Array.isArray(body.items) ||
-    !body.items.every(isChatConversation)
-  ) {
-    throw new Error("Chat API returned invalid conversations.");
+export type ConversationPage = { items: ChatConversation[]; next_cursor: string | null };
+
+export async function listChatPage(cursor?: string, requestsOnly = false, limit?: number): Promise<ConversationPage> {
+  const query = new URLSearchParams();
+  if (cursor) query.set("cursor", cursor);
+  if (limit) query.set("limit", String(limit));
+  const body = await requestChatList(`/chat/${requestsOnly ? "requests" : "conversations"}?${query}`);
+  if (!isRecord(body) || !Array.isArray(body.items) || !body.items.every(isChatConversation)) {
+    throw new Error("Chat API returned an invalid conversation page.");
   }
-  return body.items;
+  return { items: body.items, next_cursor: typeof body.next_cursor === "string" ? body.next_cursor : null };
+}
+
+export async function listChatConversations(): Promise<ChatConversation[]> {
+  return (await listChatPage()).items;
 }
 
 export async function getChatConversation(
@@ -367,16 +381,8 @@ export async function endChatConversation(
   }
 }
 
-export async function listChatRequests(): Promise<ChatConversation[]> {
-  const body = await requestChatList("/chat/requests");
-  if (
-    !isRecord(body) ||
-    !Array.isArray(body.items) ||
-    !body.items.every(isChatConversation)
-  ) {
-    throw new Error("Chat API returned invalid chat requests.");
-  }
-  return body.items;
+export async function listChatRequests(limit?: number): Promise<ChatConversation[]> {
+  return (await listChatPage(undefined, true, limit)).items;
 }
 
 export async function respondToChatRequest(
@@ -546,6 +552,53 @@ export function connectChat(
   let active = false;
   let ended = false;
   let requestedAt = requestVersion;
+  let newest: MessageCursor | undefined;
+  let oldest: MessageCursor | undefined;
+  let olderAvailable = false;
+  let browsingOlder = false;
+  let connectionVersion = 0;
+  const buffered = new Map<string, BackendChatMessage>();
+
+  function moveNewest(message: BackendChatMessage) {
+    const cursor = { at: message.created_at, id: message.message_id };
+    if (!newest || compareChatPosition(cursor.at, cursor.id, newest.at, newest.id) > 0) newest = cursor;
+  }
+
+  function historyRequest(cursor: { before?: MessageCursor; after?: MessageCursor }) {
+    return socket.timeout(10_000).emitWithAck("conversation_history", {
+      conversation_id: conversationId, ...cursor,
+    });
+  }
+
+  async function applyJoin(response: JoinResponse, resume: MessageCursor | undefined, version: number) {
+    let page = response;
+    while (true) {
+      if (version !== connectionVersion || !socket.connected || ended) return;
+      if (page.error) throw new Error(page.error);
+      const messages = (page.messages ?? []).filter(isBackendChatMessage);
+      if (!resume) {
+        if (messages[0]) oldest = { at: messages[0].created_at, id: messages[0].message_id };
+        olderAvailable = page.has_more === true;
+        handlers.onOlderChange?.(olderAvailable);
+      }
+      handlers.onHistory(messages);
+      for (const message of messages) moveNewest(message);
+      const last = messages.at(-1);
+      if (!resume || !page.has_more || !last) break;
+      page = await historyRequest({ after: { at: last.created_at, id: last.message_id } });
+    }
+    joined = true;
+    active = response.conversation?.status === "active";
+    requestedAt = response.conversation?.requested_at;
+    for (const message of buffered.values()) {
+      handlers.onMessage(message);
+      moveNewest(message);
+    }
+    buffered.clear();
+    if (response.conversation) handlers.onStatus(response.conversation.request_status);
+    if (active) handlers.onStatus("active");
+    handlers.onConnectionChange(true);
+  }
 
   function chatEnded() {
     if (ended) return;
@@ -558,14 +611,16 @@ export function connectChat(
   function joinConversation() {
     if (!socket.connected || joined || joining || ended) return;
     joining = true;
+    const version = connectionVersion;
+    const resume = newest;
     socket
       .timeout(10_000)
       .emit(
         "join_conversation",
-        { conversation_id: conversationId },
+        { conversation_id: conversationId, after: resume },
         (timeoutError, response) => {
-          joining = false;
-          if (!socket.connected || ended) return;
+          if (version !== connectionVersion || !socket.connected || ended) return;
+          if (timeoutError || response.error || !response.conversation) joining = false;
           if (timeoutError) {
             joined = false;
             handlers.onConnectionChange(false);
@@ -593,17 +648,12 @@ export function connectChat(
             );
             return;
           }
-          joined = true;
-          requestedAt = response.conversation.requested_at;
-          active = response.conversation.status === "active";
-          handlers.onHistory(
-            Array.isArray(response.messages)
-              ? response.messages.filter(isBackendChatMessage)
-              : [],
-          );
-          handlers.onStatus(response.conversation.request_status);
-          if (active) handlers.onStatus("active");
-          handlers.onConnectionChange(true);
+          void applyJoin(response, resume, version).catch((error: unknown) => {
+            if (version !== connectionVersion || ended) return;
+            handlers.onError(error instanceof Error ? error : new Error("Could not synchronize chat messages."));
+          }).finally(() => {
+            if (version === connectionVersion) joining = false;
+          });
         },
       );
   }
@@ -611,6 +661,8 @@ export function connectChat(
   socket.on("connect", joinConversation);
 
   socket.on("disconnect", () => {
+    connectionVersion += 1;
+    buffered.clear();
     joined = false;
     joining = false;
     active = false;
@@ -623,13 +675,23 @@ export function connectChat(
   });
 
   socket.on("receive_message", (message) => {
-    if (
-      active &&
-      message.conversation_id === conversationId &&
-      isBackendChatMessage(message)
-    ) {
+    if (!isBackendChatMessage(message) || message.conversation_id !== conversationId) return;
+    if (joining && !joined) buffered.set(message.message_id, message);
+    else if (active && joined) {
       handlers.onMessage(message);
+      moveNewest(message);
     }
+  });
+
+  socket.on("chat_access_changed", (data) => {
+    if (data.conversation_id !== conversationId || ended) return;
+    connectionVersion += 1;
+    joined = false;
+    joining = false;
+    active = false;
+    buffered.clear();
+    handlers.onConnectionChange(false);
+    joinConversation();
   });
 
   socket.on("chat_status", (data) => {
@@ -663,6 +725,25 @@ export function connectChat(
   socket.connect();
 
   return {
+    async loadOlder() {
+      if (browsingOlder || !joined || !active || !oldest || !olderAvailable) return;
+      browsingOlder = true;
+      const version = connectionVersion;
+      try {
+        const page = await historyRequest({ before: oldest });
+        if (version !== connectionVersion || ended) return;
+        if (page.error) throw new Error(page.error);
+        const messages = (page.messages ?? []).filter(isBackendChatMessage);
+        if (messages[0]) oldest = { at: messages[0].created_at, id: messages[0].message_id };
+        olderAvailable = page.has_more === true;
+        handlers.onHistory(messages);
+        handlers.onOlderChange?.(olderAvailable);
+      } catch (error) {
+        handlers.onError(error instanceof Error ? error : new Error("Could not load older messages."));
+      } finally {
+        browsingOlder = false;
+      }
+    },
     send(message, messageId) {
       return new Promise((resolve, reject) => {
         if (!joined || !active || !socket.connected) {

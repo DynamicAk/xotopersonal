@@ -13,6 +13,7 @@ from google.api_core.exceptions import GoogleAPICallError
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from firebase import db
+from firestore_reads import flush_read_estimates, read_scope, read_stream
 from routes.payments import _process_payment_refund, _refresh_payment_from_cashfree
 from session_jobs import (
     due_accepted_session_ids,
@@ -154,12 +155,12 @@ def _reconcile_payments(batch_size: int, age_seconds: int) -> int:
         .order_by("updated_at")
         .limit(batch_size)
     )
-    stale_payments = list(query.stream())
+    stale_payments = list(read_stream(query))
     if not stale_payments:
         return 0
     with ThreadPoolExecutor(max_workers=min(5, len(stale_payments))) as executor:
         jobs = {
-            executor.submit(_refresh_payment_from_cashfree, snapshot.id, snapshot.to_dict()): snapshot.id
+            executor.submit(run_worker_read, "payments", _refresh_payment_from_cashfree, snapshot.id, snapshot.to_dict()): snapshot.id
             for snapshot in stale_payments
         }
         refreshed = 0
@@ -189,7 +190,7 @@ def _reconcile_refunds(batch_size: int) -> int:
         .order_by("refund_next_attempt_at")
         .limit(batch_size)
     )
-    due = {snapshot.id: snapshot for snapshot in due_query.stream()}
+    due = {snapshot.id: snapshot for snapshot in read_stream(due_query)}
 
     global _legacy_refund_cursor, _next_legacy_refund_scan
     if time.monotonic() >= _next_legacy_refund_scan:
@@ -200,7 +201,7 @@ def _reconcile_refunds(batch_size: int) -> int:
         )
         if _legacy_refund_cursor is not None:
             legacy_query = legacy_query.start_after(_legacy_refund_cursor)
-        legacy_page = list(legacy_query.stream())
+        legacy_page = list(read_stream(legacy_query))
         for snapshot in legacy_page:
             data = snapshot.to_dict() or {}
             if not data.get("refund_next_attempt_at") and not data.get("refund_manual_review"):
@@ -213,7 +214,7 @@ def _reconcile_refunds(batch_size: int) -> int:
         return 0
     with ThreadPoolExecutor(max_workers=min(5, len(due))) as executor:
         jobs = {
-            executor.submit(_process_payment_refund, payment_id): payment_id
+            executor.submit(run_worker_read, "refunds", _process_payment_refund, payment_id): payment_id
             for payment_id in due
         }
         completed = 0
@@ -229,18 +230,25 @@ def _reconcile_refunds(batch_size: int) -> int:
         return completed
 
 
+def run_worker_read(name, operation, *args):
+    with read_scope(f"worker.{name}"):
+        return operation(*args)
+
+
 def _run_periodic(name, interval, batch_size, job):
     logger.info("Session worker job started: job=%s interval=%ss", name, interval)
     last_heartbeat = time.monotonic()
     while True:
         started = time.monotonic()
         try:
-            completed = job()
+            with read_scope(f"worker.{name}"):
+                completed = job()
             if completed:
                 logger.info("Session worker job completed: job=%s count=%d", name, completed)
             if name == "call_expiry" and time.monotonic() - last_heartbeat >= 60:
                 logger.info("Session expiry worker heartbeat: call expiry scan completed; poll_seconds=%s", interval)
                 last_heartbeat = time.monotonic()
+                flush_read_estimates()
         except Exception:
             logger.exception("Session worker job failed: job=%s", name)
             completed = 0

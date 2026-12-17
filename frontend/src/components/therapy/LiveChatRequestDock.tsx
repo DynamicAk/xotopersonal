@@ -30,7 +30,7 @@ export function LiveChatRequestDock() {
     if (hidden) return;
     let active = true;
     const observer = observeRefresh(async () => {
-      const items = await listChatRequests();
+      const items = await listChatRequests(1);
       if (active) setRequests(items);
     }, () => {});
     const stop = listenForNotifications({
@@ -60,7 +60,7 @@ export function LiveChatRequestDock() {
       if (accept) router.push(`/friends/chat/conversation/${encodeURIComponent(conversation.id)}`);
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "Could not update this request.");
-      listChatRequests().then(setRequests, () => {});
+      listChatRequests(1).then(setRequests, () => {});
     } finally {
       lock.current = false;
       setBusy(false);

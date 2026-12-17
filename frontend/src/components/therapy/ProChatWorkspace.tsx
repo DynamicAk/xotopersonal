@@ -1,5 +1,6 @@
 "use client";
 
+import { useConversationPages } from "@/hooks/useConversationPages";
 import { observeRefresh } from "@/services/observeRefresh";
 
 import Link from "next/link";
@@ -7,14 +8,13 @@ import { useRouter } from "next/navigation";
 import { MessageSquare, Phone, Search, Video } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConversationRoom } from "@/components/companions/ConversationRoom";
-import { Avatar } from "@/components/shared/ui";
+import { Avatar, ghost } from "@/components/shared/ui";
 import { useLiveSessions } from "@/hooks/useLiveSessions";
 import { useNow } from "@/hooks/useNow";
 import { useOnline } from "@/hooks/useOnline";
 import { usePhoneBack } from "@/hooks/usePhoneBack";
 import { backend, type LiveSession } from "@/services/backend";
 import {
-  listChatConversations,
   listenForNotifications,
   respondToChatRequest,
   type ChatConversation,
@@ -47,7 +47,7 @@ export function ProChatWorkspace() {
   const router = useRouter();
   const online = useOnline();
   const [tab, setTab] = useState<LeftTab>("chats");
-  const [conversations, setConversations] = useState<ChatConversation[]>([]);
+  const { items: conversations, setItems: setConversations, refresh: refreshPages, loadMore, hasMore, loadingMore } = useConversationPages();
   const [selectedChat, setSelectedChat] = useState<Pick<ChatConversation, "id" | "requested_at"> | null>(null);
   const selectedId = selectedChat?.id;
   const backFromChat = usePhoneBack(!!selectedId, () => setSelectedChat(null));
@@ -67,22 +67,20 @@ export function ProChatWorkspace() {
 
   const refreshChats = useCallback(async () => {
     try {
-      const items = await listChatConversations();
-      setConversations(items);
+      await refreshPages();
       setChatProblem("");
     } catch (error) {
       setChatProblem(error instanceof Error ? error.message : "Could not load chat requests.");
     } finally {
       setLoadingChats(false);
     }
-  }, []);
+  }, [refreshPages]);
 
   useEffect(() => {
     let active = true;
     const observer = observeRefresh(async () => {
-      const items = await listChatConversations();
+      await refreshPages();
       if (!active) return;
-      setConversations(items);
       setChatProblem("");
       setLoadingChats(false);
     }, (error) => {
@@ -103,7 +101,7 @@ export function ProChatWorkspace() {
       observer.stop();
       window.removeEventListener("focus", observer.refresh);
     };
-  }, []);
+  }, [refreshPages]);
 
   async function answerChat(conversation: ChatConversation, accept: boolean) {
     setBusyChatId(conversation.id);
@@ -627,6 +625,9 @@ export function ProChatWorkspace() {
             </div>
           )}
         </div>
+        {hasMore && (
+          <button type="button" className={ghost} disabled={loadingMore} onClick={() => void loadMore(setChatProblem)}>Load more chats</button>
+        )}
       </aside>
 
       {/* Right vertical pane: scrollable WhatsApp-style chat window */}

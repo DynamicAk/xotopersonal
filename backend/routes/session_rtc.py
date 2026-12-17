@@ -21,7 +21,8 @@ from agora_webhook_utils import (
     verify_agora_signature,
 )
 from firebase import db
-from routes.auth import current_user
+from firestore_reads import read_document, read_stream, transactional
+from routes.auth import fresh_user
 from routes.professionals import approved
 from routes.sessions import expire_write
 from session_lifecycle import expired
@@ -51,16 +52,16 @@ def _token_settings() -> tuple[str, str, int]:
 
 
 @router.post("/sessions/{session_id}/connected")
-async def confirm_session_connected(session_id: str, user=Depends(current_user)):
+async def confirm_session_connected(session_id: str, user=Depends(fresh_user)):
     """Persist the paid timer when a participant sees the peer join Agora."""
     if not SESSION_ID.fullmatch(session_id):
         raise HTTPException(422, "Invalid session ID")
 
     session_ref = sessions.document(session_id)
 
-    @firestore.transactional
+    @transactional
     def activate(transaction):
-        session_snapshot = session_ref.get(transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
         session = session_snapshot.to_dict() or {}
         if not session_snapshot.exists:
             raise HTTPException(404, "Voice session not found")
@@ -87,7 +88,7 @@ async def confirm_session_connected(session_id: str, user=Depends(current_user))
         if not isinstance(professional_id, str) or not professional_id:
             raise HTTPException(409, "The professional reservation is unavailable")
         profile_ref = profiles.document(professional_id)
-        profile_snapshot = profile_ref.get(transaction=transaction)
+        profile_snapshot = read_document(profile_ref, transaction=transaction)
         profile = profile_snapshot.to_dict() or {}
         now = datetime.now(timezone.utc)
 
@@ -127,8 +128,8 @@ async def confirm_session_connected(session_id: str, user=Depends(current_user))
             return session, False, None, True
 
         reservation = profile.get("reservation") or {}
-        client_snapshot = users.document(session["client_id"]).get(transaction=transaction)
-        professional_user_snapshot = users.document(professional_id).get(transaction=transaction)
+        client_snapshot = read_document(users.document(session["client_id"]), transaction=transaction)
+        professional_user_snapshot = read_document(users.document(professional_id), transaction=transaction)
         client = client_snapshot.to_dict() or {}
         professional = professional_user_snapshot.to_dict() or {}
         if (
@@ -207,50 +208,23 @@ async def confirm_session_connected(session_id: str, user=Depends(current_user))
 
 
 @router.post("/sessions/{session_id}/token")
-async def issue_session_token(session_id: str, user=Depends(current_user)):
+async def issue_session_token(session_id: str, user=Depends(fresh_user)):
     if not SESSION_ID.fullmatch(session_id):
         raise HTTPException(422, "Invalid session ID")
 
     session_ref = sessions.document(session_id)
-    try:
-        initial = session_ref.get().to_dict()
-    except GoogleAPICallError as error:
-        raise HTTPException(503, "Voice session service unavailable") from error
-    if not initial:
-        raise HTTPException(404, "Voice session not found")
-    if user["uid"] not in {initial.get("client_id"), initial.get("professional_id")}:
-        raise HTTPException(404, "Voice session not found")
-    media_type = initial.get("session_type")
-    if media_type not in {"audio", "video"}:
-        raise HTTPException(409, "An accepted audio or video session is required")
-    pricing = initial.get("pricing_snapshot") or {}
-    required_amount = pricing.get("amount_paise")
-    duration_minutes = initial.get("duration_minutes")
-    if (
-        type(required_amount) is not int
-        or type(duration_minutes) is not int
-        or type(initial.get("secured_amount_paise")) is not int
-        or initial.get("secured_amount_paise") < required_amount
-    ):
-        raise HTTPException(409, "Verified payment is required before joining")
-
-    app_id, certificate, ttl_seconds = _token_settings()
-    channel_name = channel_name_for(session_id, media_type)
-
-    profile_ref = profiles.document(initial["professional_id"])
-
-    @firestore.transactional
+    @transactional
     def prepare_token(transaction):
-        session_snapshot = session_ref.get(transaction=transaction)
-        profile_snapshot = profile_ref.get(transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
         session = session_snapshot.to_dict() or {}
-        profile = profile_snapshot.to_dict() or {}
         if not session_snapshot.exists:
             raise HTTPException(404, "Voice session not found")
         if user["uid"] not in {session.get("client_id"), session.get("professional_id")}:
             raise HTTPException(404, "Voice session not found")
-        if session.get("session_type") != media_type:
-            raise HTTPException(409, "The call type changed")
+        media_type = session.get("session_type")
+        if media_type not in {"audio", "video"}:
+            raise HTTPException(409, "An accepted audio or video session is required")
+        channel_name = channel_name_for(session_id, media_type)
         pricing_snapshot = session.get("pricing_snapshot") or {}
         required_amount = pricing_snapshot.get("amount_paise")
         duration_minutes = session.get("duration_minutes")
@@ -262,12 +236,14 @@ async def issue_session_token(session_id: str, user=Depends(current_user)):
         ):
             raise HTTPException(409, "Verified payment is required before joining")
         now = datetime.now(timezone.utc)
+        profile_ref = profiles.document(session["professional_id"])
+        profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
         if session.get("status") == "accepted" and expired(session, now):
             expire_write(transaction, session_ref, session, profile_ref, profile)
             session["status"] = "expired"
             return session, True
-        client_snapshot = users.document(session["client_id"]).get(transaction=transaction)
-        professional_snapshot = users.document(session["professional_id"]).get(transaction=transaction)
+        client_snapshot = read_document(users.document(session["client_id"]), transaction=transaction)
+        professional_snapshot = read_document(users.document(session["professional_id"]), transaction=transaction)
         client = client_snapshot.to_dict() or {}
         professional = professional_snapshot.to_dict() or {}
         if (
@@ -328,7 +304,10 @@ async def issue_session_token(session_id: str, user=Depends(current_user)):
         return session, False
 
     try:
+        app_id, certificate, ttl_seconds = _token_settings()
         session, expired_session = prepare_token(db.transaction())
+        media_type = session["session_type"]
+        channel_name = channel_name_for(session_id, media_type)
     except GoogleAPICallError as error:
         raise HTTPException(503, "Voice session service unavailable") from error
 
@@ -443,25 +422,25 @@ async def agora_webhook(request: Request):
 
     try:
         matching = list(
-            sessions.where(
+            read_stream(sessions.where(
                 filter=FieldFilter("meeting_ref", "==", channel_name)
-            ).limit(1).stream()
+            ).limit(1))
         )
     except GoogleAPICallError as error:
         raise HTTPException(503, "Agora webhook could not load the call") from error
     if not matching:
         return {"status": "ignored"}
 
-    session_ref = sessions.document(matching[0].id)
+    session_ref = matching[0].reference
     event_ref = agora_events.document(event_document_id(event["noticeId"]))
     now = datetime.now(timezone.utc)
 
-    @firestore.transactional
+    @transactional
     def process(transaction):
-        event_snapshot = event_ref.get(transaction=transaction)
+        event_snapshot = read_document(event_ref, transaction=transaction)
         if event_snapshot.exists:
             return False
-        session_snapshot = session_ref.get(transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
         session = session_snapshot.to_dict() or {}
         if (
             not session_snapshot.exists
@@ -522,7 +501,7 @@ async def agora_webhook(request: Request):
         participants: tuple = ()
         if session.get("status") == "active" and event_type == 108:
             profile_ref = profiles.document(session.get("professional_id", ""))
-            profile = profile_ref.get(transaction=transaction).to_dict() or {}
+            profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
             if complete_call_in_transaction(
                 transaction, session_ref, profile_ref, session, now, profile, early=True
             ):
@@ -537,7 +516,7 @@ async def agora_webhook(request: Request):
             additional = session.get("additional_data") or {}
             deadline = additional.get("day3_deadline")
             profile_ref = profiles.document(session.get("professional_id", ""))
-            profile = profile_ref.get(transaction=transaction).to_dict() or {}
+            profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
             price = (session.get("pricing_snapshot") or {}).get("amount_paise")
             if isinstance(deadline, datetime) and deadline <= now:
                 expire_write(transaction, session_ref, session, profile_ref, profile)
@@ -578,8 +557,8 @@ async def agora_webhook(request: Request):
 
             client_ref = users.document(session["client_id"])
             professional_ref = users.document(session["professional_id"])
-            client_snapshot = client_ref.get(transaction=transaction)
-            professional_snapshot = professional_ref.get(transaction=transaction)
+            client_snapshot = read_document(client_ref, transaction=transaction)
+            professional_snapshot = read_document(professional_ref, transaction=transaction)
             client = client_snapshot.to_dict() or {}
             professional = professional_snapshot.to_dict() or {}
             reservation = profile.get("reservation")

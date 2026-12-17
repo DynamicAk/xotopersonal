@@ -6,11 +6,11 @@ import { useRouter } from "next/navigation";
 import { card, cta, ghost } from "@/components/shared/ui";
 import {
   listenForNotifications,
-  listChatRequests,
   respondToChatRequest,
   type ChatConversation,
 } from "@/services/chat";
 
+import { useConversationPages } from "@/hooks/useConversationPages";
 import { observeRefresh } from "@/services/observeRefresh";
 
 const requestedAt = (value: string) =>
@@ -24,7 +24,7 @@ const requestedAt = (value: string) =>
 
 export function IncomingChatRequests() {
   const router = useRouter();
-  const [requests, setRequests] = useState<ChatConversation[]>([]);
+  const { items: requests, setItems: setRequests, refresh, loadMore, hasMore, loadingMore } = useConversationPages(true);
   const [problem, setProblem] = useState("");
   const [busyId, setBusyId] = useState("");
 
@@ -34,11 +34,8 @@ export function IncomingChatRequests() {
   useEffect(() => {
     let active = true;
     const observer = observeRefresh(async () => {
-      const items = await listChatRequests();
-      if (active) {
-        setRequests(items);
-        setProblem("");
-      }
+      await refresh();
+      if (active) setProblem("");
     }, (error) => setProblem(error instanceof Error ? error.message : "Could not load chat requests."));
     reload.current = observer.refresh;
     const stopListening = listenForNotifications({
@@ -58,7 +55,7 @@ export function IncomingChatRequests() {
       window.removeEventListener("focus", observer.refresh);
       window.removeEventListener("online", observer.refresh);
     };
-  }, []);
+  }, [refresh]);
 
   async function answer(request: ChatConversation, accept: boolean) {
     if (answering.current) return;
@@ -125,6 +122,9 @@ export function IncomingChatRequests() {
             </li>
           ))}
         </ul>
+      )}
+      {hasMore && (
+        <button type="button" className={ghost} disabled={loadingMore} onClick={() => void loadMore(setProblem)}>Load more requests</button>
       )}
     </section>
   );

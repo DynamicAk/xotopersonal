@@ -4,6 +4,7 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from firebase import db
+from firestore_reads import read_document, read_stream, transactional
 from session_lifecycle import expired
 from routes.sessions import expire_write
 
@@ -42,7 +43,7 @@ def complete_call_in_transaction(
     ):
         return None
     if profile is None:
-        profile = profile_ref.get(transaction=transaction).to_dict() or {}
+        profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
     elapsed = max(0, int((now - started_at).total_seconds()))
     transaction.update(
         session_ref,
@@ -80,18 +81,19 @@ def expire_due_call(session_id: str, now: datetime | None = None) -> dict | None
     now = now or datetime.now(timezone.utc)
     session_ref = sessions.document(session_id)
 
-    @firestore.transactional
+    @transactional
     def finish(transaction):
-        snapshot = session_ref.get(transaction=transaction)
+        snapshot = read_document(session_ref, transaction=transaction)
         session = snapshot.to_dict() or {}
         if (
             not snapshot.exists
             or session.get("status") != "active"
             or session.get("meeting_provider") != "agora"
+            or not expired(session, now)
         ):
             return None
         profile_ref = profiles.document(session.get("professional_id", ""))
-        profile = profile_ref.get(transaction=transaction).to_dict() or {}
+        profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
         return complete_call_in_transaction(
             transaction, session_ref, profile_ref, session, now, profile
         )
@@ -108,7 +110,7 @@ def due_call_ids(limit: int) -> list[str]:
         .select([])
         .limit(limit)
     )
-    return [snapshot.id for snapshot in query.stream()]
+    return [snapshot.id for snapshot in read_stream(query)]
 
 
 def expire_accepted_session(session_id: str, now: datetime | None = None) -> bool:
@@ -119,14 +121,14 @@ def expire_waiting_session(session_id: str, now: datetime | None = None, *, expe
     now = now or datetime.now(timezone.utc)
     session_ref = sessions.document(session_id)
 
-    @firestore.transactional
+    @transactional
     def expire(transaction):
-        snapshot = session_ref.get(transaction=transaction)
+        snapshot = read_document(session_ref, transaction=transaction)
         session = snapshot.to_dict() or {}
         if not snapshot.exists or session.get("status") != expected_status or not expired(session, now):
             return False
         profile_ref = profiles.document(session.get("professional_id", ""))
-        profile = profile_ref.get(transaction=transaction).to_dict() or {}
+        profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
         expire_write(transaction, session_ref, session, profile_ref, profile)
         return True
 
@@ -147,7 +149,7 @@ def due_accepted_session_ids(limit: int) -> list[str]:
         .select([])
         .limit(limit)
     )
-    return [snapshot.id for snapshot in query.stream()]
+    return [snapshot.id for snapshot in read_stream(query)]
 
 
 def due_requested_session_ids(limit: int) -> list[str]:
@@ -158,4 +160,4 @@ def due_requested_session_ids(limit: int) -> list[str]:
         .select([])
         .limit(limit)
     )
-    return [snapshot.id for snapshot in query.stream()]
+    return [snapshot.id for snapshot in read_stream(query)]

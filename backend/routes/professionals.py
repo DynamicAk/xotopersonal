@@ -6,6 +6,8 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 from firebase import db
 from routes.auth import current_user, require_roles
+from account_cache import directory_accounts, invalidate_account
+from firestore_reads import read_batch, read_document, read_stream, transactional
 from services.s3_storage import DOCUMENT_PURPOSES
 
 router = APIRouter(prefix="/professionals", tags=["Professional Profiles"])
@@ -94,11 +96,23 @@ def public_profile(p, account, uid):
     return result
 
 
-def directory_profile(snapshot, therapists_only):
+def public_directory_accounts(ids):
+    def load(missing):
+        accounts = {}
+        for document in read_batch(db, [db.collection("users").document(uid) for uid in missing]):
+            data = document.to_dict() or {}
+            if data.get("role") == "professional" and data.get("account_status") == "active":
+                accounts[document.id] = {key: data.get(key) for key in ("role", "account_status", "display_name")}
+        return accounts
+    return directory_accounts.get_many(ids, load)
+
+
+def directory_profile(snapshot, therapists_only, accounts=None):
     profile = snapshot.to_dict()
     if not profile or not approved(profile) or (therapists_only and profile.get("is_therapist") is not True):
         return None
-    account = db.collection("users").document(snapshot.id).get().to_dict() or {}
+    accounts = public_directory_accounts([snapshot.id]) if accounts is None else accounts
+    account = accounts.get(snapshot.id, {})
     if account.get("account_status") == "active" and account.get("role") == "professional":
         return public_profile(profile, account, snapshot.id)
     return None
@@ -130,11 +144,11 @@ def apply(body: Application, user=Depends(require_roles("user"))):
     if len(set(ids)) != len(ids) or len(ids) + len(body.verification_document_paths) > 20:
         raise HTTPException(422, "Submit up to 20 distinct verification documents")
 
-    @firestore.transactional
+    @transactional
     def attach_and_create(transaction):
         files = db.collection("files")
         for file_id in ids:
-            file = files.document(file_id).get(transaction=transaction).to_dict() or {}
+            file = read_document(files.document(file_id), transaction=transaction).to_dict() or {}
             if (file.get("owner_uid") != uid or file.get("status") != "uploaded"
                     or file.get("purpose") not in DOCUMENT_PURPOSES):
                 raise HTTPException(422, "Invalid verification file")
@@ -151,7 +165,7 @@ def apply(body: Application, user=Depends(require_roles("user"))):
 
 @router.get("/me")
 def own_profile(user=Depends(current_user)):
-    snap = profiles.document(user["uid"]).get()
+    snap = read_document(profiles.document(user["uid"]))
     if not snap.exists:
         raise HTTPException(404, "Professional profile not found")
     return snap.to_dict()
@@ -167,9 +181,9 @@ def update_profile(body: ProfileUpdate, user=Depends(require_roles("professional
     if pricing_changed:
         changes["currency"] = "INR"
 
-    @firestore.transactional
+    @transactional
     def update(transaction):
-        snap = ref.get(transaction=transaction)
+        snap = read_document(ref, transaction=transaction)
         if not snap.exists:
             raise HTTPException(404, "Professional profile not found")
         profile = snap.to_dict()
@@ -192,10 +206,13 @@ def list_professionals(limit: int = Query(20, ge=1, le=100),
         if not valid_directory_id(cursor):
             raise HTTPException(400, "Invalid cursor")
         query = query.start_after({"__name__": profiles.document(cursor)})
-    docs = list(query.limit(limit + 1).stream())
+    docs = list(read_stream(query.limit(limit + 1)))
     items = []
-    for doc in docs[:limit]:
-        item = directory_profile(doc, therapists_only)
+    eligible = [doc for doc in docs[:limit] if approved(doc.to_dict() or {})
+                and (not therapists_only or (doc.to_dict() or {}).get("is_therapist") is True)]
+    accounts = public_directory_accounts([doc.id for doc in eligible])
+    for doc in eligible:
+        item = directory_profile(doc, therapists_only, accounts)
         if item is not None:
             items.append(item)
     return {"items": items, "next_cursor": docs[limit-1].id if len(docs) > limit else None}
@@ -205,7 +222,7 @@ def list_professionals(limit: int = Query(20, ge=1, le=100),
 def get_professional(uid: str, user=Depends(current_user)):
     if not valid_directory_id(uid):
         raise HTTPException(404, "Professional not found")
-    item = directory_profile(profiles.document(uid).get(), therapists_only=True)
+    item = directory_profile(read_document(profiles.document(uid)), therapists_only=True)
     if item is None:
         raise HTTPException(404, "Professional not found")
     return item
@@ -218,7 +235,7 @@ class Review(BaseModel):
 @router.get("/admin/pending")
 def pending_applications(limit: int = Query(20, ge=1, le=100),
                          user=Depends(require_roles("admin"))):
-    docs = profiles.where(filter=FieldFilter("approval_status", "==", "pending")).limit(limit).stream()
+    docs = read_stream(profiles.where(filter=FieldFilter("approval_status", "==", "pending")).limit(limit))
     return {"items": [doc.to_dict() for doc in docs]}
 
 
@@ -231,10 +248,10 @@ def list_applications(status: Optional[ApprovalStatus] = None,
         for value in ("pending", "approved", "rejected")
     }
     query = by_status[status] if status else profiles
-    docs = list(query.order_by("__name__").limit(limit).stream())
+    docs = list(read_stream(query.order_by("__name__").limit(limit)))
     users = db.collection("users")
     accounts = {
-        account.id: account.to_dict() for account in db.get_all([users.document(doc.id) for doc in docs])
+        account.id: account.to_dict() for account in read_batch(db, [users.document(doc.id) for doc in docs])
         if account.exists
     } if docs else {}
     fields = ("applicant_type", "title", "qualifications", "specialization", "bio", "experience_years",
@@ -268,9 +285,9 @@ def change_applicant_type(uid: str, body: ApplicantTypeChange, user=Depends(requ
         raise HTTPException(400, "Invalid applicant")
     ref = profiles.document(uid)
 
-    @firestore.transactional
+    @transactional
     def change(transaction):
-        profile = ref.get(transaction=transaction).to_dict()
+        profile = read_document(ref, transaction=transaction).to_dict()
         if not profile:
             raise HTTPException(404, "Applicant not found")
         if profile.get("approval_status") != "pending":
@@ -290,10 +307,10 @@ def review_application(uid: str, body: Review, user=Depends(require_roles("admin
         raise HTTPException(400, "Invalid applicant")
     ref = profiles.document(uid)
     account = db.collection("users").document(uid)
-    @firestore.transactional
+    @transactional
     def review(transaction):
-        profile = ref.get(transaction=transaction).to_dict()
-        person = account.get(transaction=transaction).to_dict()
+        profile = read_document(ref, transaction=transaction).to_dict()
+        person = read_document(account, transaction=transaction).to_dict()
         if not profile or not person:
             raise HTTPException(404, "Applicant not found")
         if person.get("account_status") != "active" or person.get("role") not in ("user", "professional"):
@@ -317,7 +334,7 @@ def review_application(uid: str, body: Review, user=Depends(require_roles("admin
                     files = db.collection("files")
                     registration_uploaded = False
                     for file_id in profile.get("verification_file_ids") or []:
-                        document = files.document(file_id).get(transaction=transaction).to_dict() or {}
+                        document = read_document(files.document(file_id), transaction=transaction).to_dict() or {}
                         if (document.get("owner_uid") == uid and document.get("status") == "uploaded"
                                 and document.get("purpose") == "registration"):
                             registration_uploaded = True
@@ -329,6 +346,7 @@ def review_application(uid: str, body: Review, user=Depends(require_roles("admin
         if accepted:
             transaction.update(account, {"role": "professional", "updated_at": firestore.SERVER_TIMESTAMP})
     review(db.transaction())
+    invalidate_account(uid)
     if body.decision == "approve":
         try:
             claims = auth.get_user(uid, app=app).custom_claims or {}
@@ -343,8 +361,8 @@ def sync_professional_role(uid: str, user=Depends(require_roles("admin"))):
     from firebase import app
     if not uid or "/" in uid:
         raise HTTPException(400, "Invalid applicant")
-    profile = profiles.document(uid).get().to_dict() or {}
-    person = db.collection("users").document(uid).get().to_dict() or {}
+    profile = read_document(profiles.document(uid)).to_dict() or {}
+    person = read_document(db.collection("users").document(uid)).to_dict() or {}
     if not approved(profile) or person.get("role") != "professional" or person.get("account_status") != "active":
         raise HTTPException(409, "Approved active professional required")
     claims = auth.get_user(uid, app=app).custom_claims or {}

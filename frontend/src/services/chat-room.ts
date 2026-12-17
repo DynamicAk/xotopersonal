@@ -87,3 +87,20 @@ export function keepDraft(user: string | undefined, chat: string, text: string) 
   if (text) drafts.set(`${user}:${chat}`, text);
   else drafts.delete(`${user}:${chat}`);
 }
+
+export function compareChatPosition(firstAt: string, firstId: string, secondAt: string, secondId: string) {
+  const time = Date.parse(firstAt) - Date.parse(secondAt);
+  if (time) return time;
+  const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0");
+  const firstFraction = fraction(firstAt);
+  const secondFraction = fraction(secondAt);
+  if (firstFraction !== secondFraction) return firstFraction < secondFraction ? -1 : 1;
+  return firstId === secondId ? 0 : firstId < secondId ? -1 : 1;
+}
+
+export function mergeChatHistory(current: RoomMessage[], incoming: RoomMessage[]) {
+  const messages = new Map(current.map((message) => [message.id, message]));
+  for (const message of incoming) messages.set(message.id, message);
+  return [...messages.values()].sort((a, b) =>
+    compareChatPosition(a.createdAt, a.id, b.createdAt, b.id));
+}

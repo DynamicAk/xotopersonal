@@ -2,7 +2,7 @@
 
 import { ArrowLeft, ArrowUp, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Avatar, Loading, page, textLink } from "@/components/shared/ui";
 import { useClient } from "@/hooks/useClient";
 import {
@@ -13,7 +13,7 @@ import {
   type ChatConnection,
   type ChatConversation,
 } from "@/services/chat";
-import { CHAT_OPEN, dayLabel, draftOf, keepDraft, markFailed, type RoomMessage, roomStatus, startsGroup, typingSignal, upsertMessage, withHistory } from "@/services/chat-room";
+import { CHAT_OPEN, dayLabel, draftOf, keepDraft, markFailed, type RoomMessage, roomStatus, startsGroup, typingSignal, upsertMessage, mergeChatHistory } from "@/services/chat-room";
 import { getUser } from "@/services/user";
 
 function messageFromBackend(message: BackendChatMessage): RoomMessage {
@@ -60,6 +60,9 @@ export function ConversationRoom({
   const [problem, setProblem] = useState("");
   const connection = useRef<ChatConnection | null>(null);
   const list = useRef<HTMLOListElement>(null);
+  const olderAnchor = useRef<{ height: number; top: number } | null>(null);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const typing = useRef<ReturnType<typeof typingSignal> | null>(null);
 
   useEffect(() => {
@@ -94,15 +97,16 @@ export function ConversationRoom({
       onConnectionChange(connected) {
         if (active && !connected && !waiting) setStatus("Reconnecting");
       },
+      onOlderChange: setHasOlder,
       onHistory(history) {
         if (!active) return;
-        setMessages((current) => withHistory(current, history.map(messageFromBackend)));
+        setMessages((current) => mergeChatHistory(current, history.map(messageFromBackend)));
         setProblem("");
       },
       onMessage(message) {
         if (!active) return;
         if (message.sender !== userId) setPeerTyping(false);
-        setMessages((current) => upsertMessage(current, messageFromBackend(message)));
+        setMessages((current) => mergeChatHistory(current, [messageFromBackend(message)]));
       },
       onStatus(nextStatus) {
         if (!active) return;
@@ -144,8 +148,13 @@ export function ConversationRoom({
     if (confirming) keepButton.current?.focus();
   }, [confirming]);
 
-  useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight, behavior: "smooth" });
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) return;
+    const anchor = olderAnchor.current;
+    olderAnchor.current = null;
+    if (anchor) element.scrollTop = anchor.top + element.scrollHeight - anchor.height;
+    else element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
   // The dots come into view only if the reader is already at the end: never pull them out of older messages.
@@ -154,6 +163,22 @@ export function ConversationRoom({
     if (peerTyping && el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTo({ top: el.scrollHeight });
   }, [peerTyping]);
 
+  async function loadOlder() {
+    const element = list.current;
+    if (!element || !connection.current || loadingOlder) return;
+    const anchor = { height: element.scrollHeight, top: element.scrollTop };
+    olderAnchor.current = anchor;
+    setLoadingOlder(true);
+    try {
+      await connection.current.loadOlder();
+    } finally {
+      setLoadingOlder(false);
+      requestAnimationFrame(() => {
+        if (olderAnchor.current === anchor) olderAnchor.current = null;
+      });
+    }
+  }
+
   // On screen at once; the server's answer settles it. A retry reuses the id, which the server de-duplicates.
   async function deliver(message: RoomMessage) {
     setProblem("");
@@ -161,7 +186,7 @@ export function ConversationRoom({
     try {
       if (!connection.current) throw new Error("The chat is not connected yet.");
       const sent = await connection.current.send(message.text, message.id);
-      setMessages((current) => upsertMessage(current, messageFromBackend(sent)));
+      setMessages((current) => mergeChatHistory(current, [messageFromBackend(sent)]));
     } catch (error) {
       setMessages((current) => markFailed(current, message.id));
       setProblem(error instanceof Error ? error.message : "Message could not be sent.");
@@ -311,6 +336,11 @@ export function ConversationRoom({
         aria-live="polite"
         className="ring-inside flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-muted/50 px-3 py-4 [scrollbar-color:var(--input)_transparent] [scrollbar-width:thin] sm:px-5"
       >
+        {hasOlder && (
+          <li className="pb-3 text-center">
+            <button type="button" className="text-sm font-semibold underline" disabled={loadingOlder} onClick={() => void loadOlder()}>Load older messages</button>
+          </li>
+        )}
         {messages.length === 0 && (
           <li className="m-auto max-w-56 text-center text-sm text-balance">
             {status === "Declined" ? "They declined this request." : status === "Waiting for them to accept" ? "You can write once they accept." : "Say hello when you’re ready."}

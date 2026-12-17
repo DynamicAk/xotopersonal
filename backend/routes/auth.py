@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from firebase_admin import auth, exceptions
 from firebase import app
+from account_cache import auth_accounts, invalidate_account
+from firestore_reads import read_scope
 from db_utils.dql import get_document, query_documents
 from db_utils.dml import insert_document, update_document, SERVER_TIMESTAMP
 from google.api_core.exceptions import AlreadyExists
@@ -28,12 +30,36 @@ def verified_identity(credentials: HTTPAuthorizationCredentials = Depends(bearer
     return claims
 
 
+def _account_projection(uid):
+    with read_scope("authentication"):
+        profile = get_document("users", uid)
+    return {field: profile.get(field) for field in ("user_id", "role", "account_status")} if profile else None
+
+
 def current_user(claims=Depends(verified_identity)):
+    return authorize_account(claims)
+
+
+def fresh_user(claims=Depends(verified_identity)):
+    return authorize_account(claims, fresh=True)
+
+
+def authorize_account(claims, *, fresh=False):
     uid = claims["uid"]
     try:
-        profile = get_document("users", uid)
+        if fresh or claims.get("role", "user") != "user":
+            profile = _account_projection(uid)
+        else:
+            profile = auth_accounts.get_many([uid], lambda _: {uid: _account_projection(uid)}).get(uid)
+            if profile and profile.get("role") != claims.get("role", "user"):
+                profile = _account_projection(uid)
     except Exception:
         raise HTTPException(503, "Account service unavailable")
+    return _authorized_profile(claims, profile)
+
+
+def _authorized_profile(claims, profile):
+    uid = claims["uid"]
     if not profile or profile.get("user_id") != uid or profile.get("account_status") != "active":
         raise HTTPException(403, "Active user profile required")
     role = profile.get("role")
@@ -43,8 +69,9 @@ def current_user(claims=Depends(verified_identity)):
         raise HTTPException(403, "Role claim mismatch")
     return {"uid": uid, "role": role, "account_status": "active"}
 
-def require_roles(*roles):
-    def guard(user=Depends(current_user)):
+def require_roles(*roles, fresh=False):
+    dependency = fresh_user if fresh or "admin" in roles else current_user
+    def guard(user=Depends(dependency)):
         if user["role"] not in roles:
             raise HTTPException(403, "Insufficient permissions")
         return user
@@ -55,7 +82,7 @@ def auth_health():
     return {"status": "ok", "module": "authentication"}
 
 @router.get("/me")
-def me(user=Depends(current_user)):
+def me(user=Depends(fresh_user)):
     return user
 
 @router.get("/admin-check")
@@ -117,6 +144,7 @@ def initialize_profile(body: ProfileInitialization | None = None, claims=Depends
                 })
             except AlreadyExists:
                 pass  # Concurrent initialization won; never overwrite it.
+            invalidate_account(uid)
             profile = get_document("users", uid)
     except HTTPException:
         raise
@@ -138,19 +166,26 @@ class ProfileUpdate(BaseModel):
     remove_google_photo: bool = False
 
 
-@users_router.get("/me")
-def get_profile(user=Depends(current_user)):
+def _read_profile(uid):
     try:
-        profile = get_document("users", user["uid"])
+        return get_document("users", uid)
     except Exception:
         raise HTTPException(503, "Account service unavailable")
-    if not profile:
-        raise HTTPException(403, "Active user profile required")
+
+
+def _profile_response(user, profile):
     return {
         **user,
         **{field: profile.get(field) for field in ("display_name", "email", "phone", "photo_file_id", "google_photo_url")},
         "profile_completed": profile.get("profile_completed") is True,
     }
+
+
+@users_router.get("/me")
+def get_profile(claims=Depends(verified_identity)):
+    with read_scope("authentication"):
+        profile = _read_profile(claims["uid"])
+    return _profile_response(_authorized_profile(claims, profile), profile)
 
 
 @users_router.patch("/me")
@@ -162,6 +197,9 @@ def update_profile(body: ProfileUpdate, user=Depends(require_roles("user"))):
         changes["google_photo_url"] = None
     try:
         update_document("users", user["uid"], changes)
+        invalidate_account(user["uid"])
     except Exception:
         raise HTTPException(503, "Account service unavailable")
-    return get_profile(user)
+    profile = _read_profile(user["uid"])
+    authorized = _authorized_profile({"uid": user["uid"], "role": user["role"]}, profile)
+    return _profile_response(authorized, profile)

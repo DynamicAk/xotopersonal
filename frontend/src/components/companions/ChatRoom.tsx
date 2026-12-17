@@ -5,13 +5,14 @@ import { AnimatePresence, useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ReportButton } from "@/components/shared/ReportButton";
 import { cta, ghost, Loading, Offline } from "@/components/shared/ui";
 import { useClient } from "@/hooks/useClient";
 import { useOnline } from "@/hooks/useOnline";
 import { connectChat, listChatProfessionals, requestChat, type BackendChatMessage, type ChatConnection } from "@/services/chat";
 import { balance as readBalance, block, blockedIds, confirmAdult, dropChat, FREE_SECONDS, getCompanion, isAdult, leftLabel, markMet, meter, meterRuns, MIN_START_MINUTES, resumeBalance, saveChat, savedChat, settle, spendStart, startArmed, startProblem, topicStarter, topUp, type Companion, type Msg, portrait } from "@/services/companions";
+import { compareChatPosition } from "@/services/chat-room";
 import { write } from "@/services/storage";
 import { getUser } from "@/services/user";
 import { AdultCheck } from "./AdultCheck";
@@ -40,10 +41,8 @@ function mergeMessages(existing: Msg[], incoming: Msg[]): Msg[] {
   const messages = new Map(existing.map((message) => [message.id, message]));
   incoming.forEach((message) => messages.set(message.id, message));
   return [...messages.values()].sort((first, second) => {
-    const firstTime = first.createdAt ? Date.parse(first.createdAt) : NaN;
-    const secondTime = second.createdAt ? Date.parse(second.createdAt) : NaN;
-    if (Number.isNaN(firstTime) || Number.isNaN(secondTime)) return 0;
-    return firstTime - secondTime;
+    if (!first.createdAt || !second.createdAt) return 0;
+    return compareChatPosition(first.createdAt, first.id, second.createdAt, second.id);
   });
 }
 
@@ -91,6 +90,9 @@ export function ChatRoom({ c: initialCompanion }: { c: Companion }) {
   const [stopped, setStopped] = useState(!!kept); // back from elsewhere, or topped up while paused: billing waits for Resume
   const paid = useRef(kept?.paid ?? 0);
   const list = useRef<HTMLOListElement>(null);
+  const olderAnchor = useRef<{ height: number; top: number } | null>(null);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const chatConnection = useRef<ChatConnection | null>(null);
   const pendingMessage = useRef<{
     conversationId: string;
@@ -203,6 +205,7 @@ export function ChatRoom({ c: initialCompanion }: { c: Companion }) {
             else setTyping(false);
           }
         },
+        onOlderChange(hasMore) { if (active) setHasOlder(hasMore); },
         onHistory(messages) {
           if (active) {
             const incoming = messages.map((message) =>
@@ -282,9 +285,31 @@ export function ChatRoom({ c: initialCompanion }: { c: Companion }) {
   }, [phase, c.id, seconds, bill.spent, msgs, text]);
 
   // Only the message list scrolls; the meter and safety actions stay put.
-  useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) return;
+    const anchor = olderAnchor.current;
+    olderAnchor.current = null;
+    if (anchor) element.scrollTop = anchor.top + element.scrollHeight - anchor.height;
+    else element.scrollTo({ top: element.scrollHeight, behavior: reduce ? "auto" : "smooth" });
   }, [msgs, typing, reduce]);
+
+  async function loadOlder() {
+    const element = list.current;
+    const connection = chatConnection.current;
+    if (!element || !connection || loadingOlder) return;
+    const anchor = { height: element.scrollHeight, top: element.scrollTop };
+    olderAnchor.current = anchor;
+    setLoadingOlder(true);
+    try {
+      await connection.loadOlder();
+    } finally {
+      setLoadingOlder(false);
+      requestAnimationFrame(() => {
+        if (olderAnchor.current === anchor) olderAnchor.current = null;
+      });
+    }
+  }
 
   async function send(text: string): Promise<boolean> {
     const connection = chatConnection.current;
@@ -481,6 +506,11 @@ export function ChatRoom({ c: initialCompanion }: { c: Companion }) {
               )}
               <ol ref={list} aria-live="polite" className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-4 py-4">
                 <li className="text-center text-xs text-muted-foreground">You’re chatting with {chatPartnerName}.</li>
+                {hasOlder && (
+                  <li className="pb-3 text-center">
+                    <button type="button" className="text-sm font-semibold underline" disabled={loadingOlder} onClick={() => void loadOlder()}>Load older messages</button>
+                  </li>
+                )}
                 {msgs.map((msg) => (
                   <m.li key={msg.id} initial={{ opacity: 0, y: 8, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: "spring", duration: 0.35, bounce: 0.15 }} className={`w-fit max-w-[80%] rounded-3xl px-4 py-2.5 wrap-anywhere ${msg.from === "me" ? "ml-auto rounded-br-lg bg-primary text-primary-foreground" : "rounded-bl-lg bg-white lg:bg-[var(--mood-soft)]"}`}>
                     {msg.isDeleted ? "Message deleted" : msg.text}

@@ -9,8 +9,9 @@ import { PersonSheet, type Way } from "@/components/companions/PersonSheet";
 import { Avatar, ghost, Offline } from "@/components/shared/ui";
 import { useOnline } from "@/hooks/useOnline";
 import { useChatProfessionals } from "@/hooks/useChatProfessionals";
+import { useConversationPages } from "@/hooks/useConversationPages";
 import { usePhoneBack } from "@/hooks/usePhoneBack";
-import { chatPresenceLabel, listChatConversations, listenForNotifications, requestChat, type ChatConversation, type ChatProfessional } from "@/services/chat";
+import { chatPresenceLabel, listenForNotifications, requestChat, type ChatConversation, type ChatProfessional } from "@/services/chat";
 import { peerOf } from "@/services/chat-room";
 import { observeRefresh } from "@/services/observeRefresh";
 import { requestServiceCall } from "@/services/rtc";
@@ -33,7 +34,7 @@ const rowClass = (on: boolean) =>
 export function MemberChats() {
   const router = useRouter();
   const online = useOnline();
-  const [chats, setChats] = useState<ChatConversation[]>([]);
+  const { items: chats, refresh: refreshPages, loadMore, hasMore, loadingMore } = useConversationPages();
   const { people, problem: peopleProblem } = useChatProfessionals();
   const [tab, setTab] = useState<Tab>("chats");
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -46,20 +47,19 @@ export function MemberChats() {
 
   const reload = useCallback(async () => {
     try {
-      setChats(await listChatConversations());
+      await refreshPages();
       setProblem("");
     } catch {
       setProblem("Your chats could not be loaded.");
     }
-  }, []);
+  }, [refreshPages]);
 
   useEffect(() => {
     let active = true;
     let initial = true;
     const observer = observeRefresh(async () => {
-      const items = await listChatConversations();
+      const items = await refreshPages();
       if (!active) return;
-      setChats(items);
       if (initial && items.length === 0) setTab("people");
       initial = false;
       setLoading(false);
@@ -82,7 +82,7 @@ export function MemberChats() {
       observer.stop();
       window.removeEventListener("focus", observer.refresh);
     };
-  }, []);
+  }, [refreshPages]);
 
   const me = getUser()?.chatUserId ?? getUser()?.uid;
   const needle = query.trim().toLowerCase();
@@ -221,6 +221,9 @@ export function MemberChats() {
               </div>
             )}
           </div>
+          {tab === "chats" && hasMore && (
+            <button type="button" className={ghost} disabled={loadingMore} onClick={() => void loadMore(setProblem)}>Load more chats</button>
+          )}
         </aside>
 
         <section aria-label="Chat window" className={`h-full min-h-0 flex-1 flex-col overflow-hidden bg-muted/20 md:flex ${picked ? "flex" : "hidden"}`}>

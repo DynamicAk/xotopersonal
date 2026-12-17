@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ConfigDict, StrictInt
 from firebase_admin import firestore
 from firebase import db
+from firestore_reads import read_document, read_stream, transactional
 from agora_webhook_utils import kick_channel_participants
 from routes.auth import current_user, require_roles
 from routes.presence import get_presence
@@ -33,10 +34,12 @@ _session_locks = tuple(RLock() for _ in range(128))
 def professional_lock(pid):
     return _session_locks[hash(pid) % len(_session_locks)]
 
-def run_transaction(operation):
+def run_transaction(operation, *, include_commit_time=False):
     for attempt in range(3):
         try:
-            return operation(db.transaction(max_attempts=3))
+            transaction = db.transaction(max_attempts=3)
+            result = operation(transaction)
+            return (result, transaction.commit_time) if include_commit_time else result
         except (Aborted, ValueError) as exc:
             if not isinstance(exc, Aborted) and not isinstance(exc.__cause__, Aborted):
                 raise
@@ -78,11 +81,11 @@ def create_request(body, user):
     key = hashlib.sha256(json.dumps([pid, body.session_type], separators=(',', ':')).encode()).hexdigest()
     gate = users.document(uid).collection('session_request_gates').document(key)
 
-    @firestore.transactional
+    @transactional
     def create(transaction):
-        client = users.document(uid).get(transaction=transaction).to_dict() or {}
-        account = users.document(pid).get(transaction=transaction).to_dict() or {}
-        profile = profiles.document(pid).get(transaction=transaction).to_dict() or {}
+        client = read_document(users.document(uid), transaction=transaction).to_dict() or {}
+        account = read_document(users.document(pid), transaction=transaction).to_dict() or {}
+        profile = read_document(profiles.document(pid), transaction=transaction).to_dict() or {}
         if client.get("role") != "user" or client.get("account_status") != "active":
             raise HTTPException(403, "Active customer required")
         if account.get("role") != "professional" or account.get("account_status") != "active" or not approved(profile):
@@ -96,7 +99,7 @@ def create_request(body, user):
                 raise HTTPException(422, "Session duration is required")
             price_snapshot(profile, body.session_type, body.duration_minutes)
         now = datetime.now(timezone.utc)
-        previous = gate.get(transaction=transaction).to_dict() or {}
+        previous = read_document(gate, transaction=transaction).to_dict() or {}
         if request_blocked(previous.get("retry_at"), now):
             raise HTTPException(409, "A request for this professional and session type was already sent. Wait two minutes before requesting again.")
         # Support requests created before this gate was introduced; only needed on first use.
@@ -107,7 +110,7 @@ def create_request(body, user):
                 .where(filter=FieldFilter("session_type", "==", body.session_type))
                 .where(filter=FieldFilter("status", "==", "requested"))
             )
-            for item in legacy.stream(transaction=transaction):
+            for item in read_stream(legacy, transaction=transaction):
                 existing = item.to_dict()
                 if existing.get("professional_id") == pid and existing.get("session_type") == body.session_type and existing.get("status") == "requested" and request_blocked(existing.get("request_expires_at"), now):
                     raise HTTPException(409, "A request for this professional and session type is already pending")
@@ -141,8 +144,9 @@ def create_request(body, user):
         transaction.set(gate, {"professional_id": pid, "session_type": body.session_type,
                                "service_session_id": ref.id, "retry_at": now + REQUEST_TTL,
                                "updated_at": firestore.SERVER_TIMESTAMP})
-    run_transaction(create)
-    return projection(ref.get().to_dict() or {})
+        return data
+    data, committed_at = run_transaction(create, include_commit_time=True)
+    return projection({**data, "requested_at": committed_at})
 
 
 
@@ -171,7 +175,7 @@ def actor_for(data, user):
     raise HTTPException(404, "Session not found")
 
 
-def expire_write(transaction, ref, data, profile_ref, profile):
+def expire_write(transaction, ref, data, profile_ref, profile, *, return_changes=False):
     paid_call_ended = (
         data["status"] == "active"
         and data.get("meeting_provider") == "agora"
@@ -188,7 +192,7 @@ def expire_write(transaction, ref, data, profile_ref, profile):
     payment_id = additional.get("initial_payment_id")
     if status == "expired" and isinstance(payment_id, str):
         payment_ref = db.collection("payments").document(payment_id)
-        payment_snapshot = payment_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
         payment = payment_snapshot.to_dict() or {}
         payment_status = payment.get("payment_status")
         if payment_snapshot.exists and payment_status in {"paid", "refund_pending"}:
@@ -224,48 +228,53 @@ def expire_write(transaction, ref, data, profile_ref, profile):
     transaction.update(ref, changes)
     if matching_reservation(profile, ref.id):
         transaction.update(profile_ref, {"reservation": None, "updated_at": firestore.SERVER_TIMESTAMP})
-    return status
+    return changes if return_changes else status
 
 
 def recover_reservation(pid):
-    """Lazy recovery: never release unknown or real active reservations on time alone."""
+    """Return the committed profile after any safe lazy reservation cleanup."""
     profile_ref = profiles.document(pid)
-    @firestore.transactional
+
+    @transactional
     def recover(transaction):
-        profile = profile_ref.get(transaction=transaction).to_dict() or {}
+        profile = read_document(profile_ref, transaction=transaction).to_dict()
+        if not profile:
+            return profile
         sid = (profile.get("reservation") or {}).get("service_session_id")
         if not isinstance(sid, str) or not sid or "/" in sid:
-            return
+            return profile
         ref = sessions.document(sid)
-        data = ref.get(transaction=transaction).to_dict() or {}
+        data = read_document(ref, transaction=transaction).to_dict() or {}
         if data.get("professional_id") != pid:
-            return
+            return profile
         if data.get("status") in TERMINAL:
             transaction.update(profile_ref, {"reservation": None, "updated_at": firestore.SERVER_TIMESTAMP})
         elif expired(data, datetime.now(timezone.utc)):
             expire_write(transaction, ref, data, profile_ref, profile)
+        else:
+            return profile
+        return {**profile, "reservation": None}
+
     with professional_lock(pid):
-        run_transaction(recover)
+        return run_transaction(recover)
 
 
 def read_session(session_id, user):
     valid_id(session_id)
     ref = sessions.document(session_id)
-    @firestore.transactional
+    @transactional
     def read(transaction):
-        data = ref.get(transaction=transaction).to_dict()
+        data = read_document(ref, transaction=transaction).to_dict()
         actor_for(data, user)
         if expired(data, datetime.now(timezone.utc)):
             p = profiles.document(data["professional_id"])
-            profile = p.get(transaction=transaction).to_dict() or {}
-            expire_write(transaction, ref, data, p, profile)
-            return None
-        return data
-    data = run_transaction(read)
-    expired_session = data is None
+            profile = read_document(p, transaction=transaction).to_dict() or {}
+            changes = expire_write(transaction, ref, data, p, profile, return_changes=True)
+            return {**data, **changes}, True
+        return data, False
+    (data, expired_session), committed_at = run_transaction(read, include_commit_time=True)
     if expired_session:
-        data = ref.get().to_dict()
-    actor_for(data, user)
+        data["ended_at"] = committed_at
     if expired_session:
         logger.info(
             "Session expired during participant read: session_id=%s status=%s end_reason=%s",
@@ -287,10 +296,10 @@ def list_sessions(limit: int = Query(50, ge=1, le=100), cursor: str | None = Non
     query = query.order_by("__name__")
     if cursor:
         valid_id(cursor)
-        snap = sessions.document(cursor).get()
+        snap = read_document(sessions.document(cursor))
         actor_for(snap.to_dict(), user)
         query = query.start_after(snap)
-    docs = list(query.limit(limit + 1).stream())
+    docs = list(read_stream(query.limit(limit + 1)))
     items = []
     for doc in docs[:limit]:
         data = doc.to_dict()
@@ -324,13 +333,15 @@ def price_snapshot(profile, mode, duration_minutes):
     }
 
 
-def mutate(session_id, action, user, simulate=False):
+def mutate(session_id, action, user, simulate=False, *, include_session=False):
     valid_id(session_id)
     ref = sessions.document(session_id)
-    initial = ref.get().to_dict()
+    initial = read_document(ref).to_dict()
     actor_for(initial, user)
     with professional_lock(initial["professional_id"]):
-        return mutate_locked(ref, initial, action, user, simulate)
+        session = mutate_locked(ref, initial, action, user, simulate)
+    result = {"service_session_id": session_id, "status": session["status"]}
+    return (result, session) if include_session else result
 
 
 def mutate_locked(ref, initial, action, user, simulate=False):
@@ -344,20 +355,16 @@ def mutate_locked(ref, initial, action, user, simulate=False):
             if get_presence(user["uid"], user=user)["status"] != "online":
                 raise HTTPException(409, "Professional is not available")
 
-    @firestore.transactional
+    @transactional
     def change(transaction):
-        data = ref.get(transaction=transaction).to_dict()
+        data = read_document(ref, transaction=transaction).to_dict()
         actor = actor_for(data, user)
         p = profiles.document(data["professional_id"])
-        profile = p.get(transaction=transaction).to_dict() or {}
-        client = users.document(data["client_id"]).get(transaction=transaction).to_dict() or {}
-        pro = users.document(data["professional_id"]).get(transaction=transaction).to_dict() or {}
+        profile = read_document(p, transaction=transaction).to_dict() or {}
         now = datetime.now(timezone.utc)
         if expired(data, now):
-            expired_status = expire_write(transaction, ref, data, p, profile)
-            if action == "end":
-                return expired_status
-            return "expired"
+            changes = expire_write(transaction, ref, data, p, profile, return_changes=True)
+            return {**data, **changes, "status": changes["status"] if action == "end" else "expired"}
         if (
             action == "end"
             and data.get("status") == "accepted"
@@ -377,7 +384,7 @@ def mutate_locked(ref, initial, action, user, simulate=False):
                 payment_id = additional.get("initial_payment_id")
                 if isinstance(payment_id, str):
                     payment_ref = db.collection("payments").document(payment_id)
-                    payment_snapshot = payment_ref.get(transaction=transaction)
+                    payment_snapshot = read_document(payment_ref, transaction=transaction)
                     payment = payment_snapshot.to_dict() or {}
                     if not payment_snapshot.exists:
                         raise HTTPException(
@@ -418,18 +425,20 @@ def mutate_locked(ref, initial, action, user, simulate=False):
                     "reservation": None,
                     "updated_at": firestore.SERVER_TIMESTAMP,
                 })
-            return status
+            return {**data, **changes}
         # A paid Agora call can be completed by the leave webhook or the
         # expiry worker while an end request is in flight; ending an
         # already completed call is a no-op success, not a conflict.
         if action == "end" and data.get("status") == "completed":
-            return "completed"
+            return data
         if not transition_allowed(data["status"], action, actor):
             raise HTTPException(409, "Invalid session state or action")
         if action == "cancel" and (data.get("additional_data") or {}).get("payment_status") == "paid":
             raise HTTPException(409, "A paid session cannot be cancelled; contact support")
         changes = {"updated_at": firestore.SERVER_TIMESTAMP}
         if action in ("accept", "start"):
+            client = read_document(users.document(data["client_id"]), transaction=transaction).to_dict() or {}
+            pro = read_document(users.document(data["professional_id"]), transaction=transaction).to_dict() or {}
             if client.get("role") != "user" or client.get("account_status") != "active" or pro.get("role") != "professional" or pro.get("account_status") != "active" or not approved(profile):
                 raise HTTPException(403, "Both participants must be eligible")
         if action == "accept":
@@ -479,11 +488,11 @@ def mutate_locked(ref, initial, action, user, simulate=False):
             if matching_reservation(profile, session_id):
                 transaction.update(p, {"reservation": None, "updated_at": firestore.SERVER_TIMESTAMP})
         transaction.update(ref, changes)
-        return changes["status"]
-    status = run_transaction(change)
-    if status == "expired" and action != "end":
+        return {**data, **changes}
+    committed = run_transaction(change)
+    if committed["status"] == "expired" and action != "end":
         raise HTTPException(409, "Session expired")
-    return {"service_session_id": session_id, "status": status}
+    return committed
 
 
 @router.post("/{session_id}/accept")
@@ -510,8 +519,7 @@ def start_session(session_id: str, request: Request, user=Depends(require_roles(
 
 @router.post("/{session_id}/end")
 async def end_session(session_id: str, user=Depends(current_user)):
-    result = mutate(session_id, "end", user)
-    session = sessions.document(session_id).get().to_dict() or {}
+    result, session = mutate(session_id, "end", user, include_session=True)
     logger.info(
         "Call ended by participant: session_id=%s status=%s reason=%s duration_seconds=%s",
         session_id,

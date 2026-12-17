@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from firebase import db
+from firestore_reads import read_document, read_stream, transactional
 from cashfree_utils import (
     amount_to_paise,
     cashfree_order_expiry,
@@ -131,8 +132,8 @@ def _safe_payment(payment_id, data):
 def _get_owned_payment(session_id, payment_id, uid):
     session_ref = sessions.document(session_id)
     payment_ref = payments.document(payment_id)
-    session = session_ref.get().to_dict()
-    payment = payment_ref.get().to_dict()
+    session = read_document(session_ref).to_dict()
+    payment = read_document(payment_ref).to_dict()
     if not session or session.get("client_id") != uid:
         raise HTTPException(404, "Payment not found")
     if not payment or payment.get("service_session_id") != session_id or payment.get("payer_id") != uid:
@@ -149,13 +150,13 @@ def _touch_payment_check(payment_ref):
 
 def _mark_order_expired(payment_id):
     payment_ref = payments.document(payment_id)
-    payment = payment_ref.get().to_dict() or {}
+    payment = read_document(payment_ref).to_dict() or {}
     session_id = payment.get("service_session_id")
     session_ref = sessions.document(session_id) if isinstance(session_id, str) else None
 
-    @firestore.transactional
+    @transactional
     def expire(transaction):
-        payment_snapshot = payment_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
         current_payment = payment_snapshot.to_dict() or {}
         if not payment_snapshot.exists:
             raise HTTPException(404, "Payment not found")
@@ -170,7 +171,7 @@ def _mark_order_expired(payment_id):
             return current_payment
 
         session_snapshot = (
-            session_ref.get(transaction=transaction) if session_ref is not None else None
+            read_document(session_ref, transaction=transaction) if session_ref is not None else None
         )
         session = {}
         if session_snapshot is not None:
@@ -207,11 +208,11 @@ def _mark_order_creation_rejected(payment_id, session_id, error):
     payment_ref = payments.document(payment_id)
     session_ref = sessions.document(session_id)
 
-    @firestore.transactional
+    @transactional
     def reject(transaction):
-        payment_snapshot = payment_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
         current_payment = payment_snapshot.to_dict() or {}
-        session_snapshot = session_ref.get(transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
         if not payment_snapshot.exists:
             raise HTTPException(404, "Payment not found")
         if current_payment.get("payment_status") in {
@@ -251,7 +252,7 @@ def create_payment_order(
     session_id: str,
     body: PaymentOrderRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    user=Depends(require_roles("user")),
+    user=Depends(require_roles("user", fresh=True)),
     claims=Depends(verified_identity),
 ):
     if not idempotency_key or not IDEMPOTENCY_KEY.fullmatch(idempotency_key):
@@ -267,10 +268,10 @@ def create_payment_order(
     user_ref = users.document(user["uid"])
     proposed_payment_id = payment_id_for(user["uid"], idempotency_key)
 
-    @firestore.transactional
+    @transactional
     def reserve_order(transaction):
-        session_snapshot = session_ref.get(transaction=transaction)
-        user_snapshot = user_ref.get(transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
+        user_snapshot = read_document(user_ref, transaction=transaction)
         if not session_snapshot.exists:
             raise HTTPException(404, "Session not found")
         session = session_snapshot.to_dict() or {}
@@ -291,7 +292,7 @@ def create_payment_order(
         existing_id = additional.get("initial_payment_id")
         payment_id = existing_id if isinstance(existing_id, str) else proposed_payment_id
         payment_ref = payments.document(payment_id)
-        payment_snapshot = payment_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
         if payment_snapshot.exists:
             previous_payment = payment_snapshot.to_dict() or {}
             if (
@@ -305,7 +306,7 @@ def create_payment_order(
                 existing_id = None
                 payment_id = proposed_payment_id
                 payment_ref = payments.document(payment_id)
-                payment_snapshot = payment_ref.get(transaction=transaction)
+                payment_snapshot = read_document(payment_ref, transaction=transaction)
                 if payment_id == (additional.get("initial_payment_id")) and payment_snapshot.exists:
                     raise HTTPException(
                         409,
@@ -316,7 +317,7 @@ def create_payment_order(
             professional_ref = db.collection("professional_profiles").document(
                 session.get("professional_id", "")
             )
-            professional_snapshot = professional_ref.get(transaction=transaction)
+            professional_snapshot = read_document(professional_ref, transaction=transaction)
             professional = professional_snapshot.to_dict() or {}
             reservation = professional.get("reservation") or {}
             if (
@@ -457,14 +458,14 @@ def create_payment_order(
 
 
 @router.get("/{session_id}/payments")
-def list_session_payments(session_id: str, user=Depends(require_roles("user"))):
-    session = sessions.document(session_id).get().to_dict()
+def list_session_payments(session_id: str, user=Depends(require_roles("user", fresh=True))):
+    session = read_document(sessions.document(session_id)).to_dict()
     if not session or session.get("client_id") != user["uid"]:
         raise HTTPException(404, "Session not found")
     payment_id = (session.get("additional_data") or {}).get("initial_payment_id")
     if not isinstance(payment_id, str):
         return {"items": []}
-    payment = payments.document(payment_id).get().to_dict()
+    payment = read_document(payments.document(payment_id)).to_dict()
     if not payment or payment.get("payer_id") != user["uid"]:
         raise HTTPException(503, "Payment record is unavailable")
     return {"items": [_safe_payment(payment_id, payment)]}
@@ -473,7 +474,7 @@ def list_session_payments(session_id: str, user=Depends(require_roles("user"))):
 def _refresh_payment_from_cashfree(payment_id, payment=None):
     payment_ref = payments.document(payment_id)
     if payment is None:
-        payment = payment_ref.get().to_dict()
+        payment = read_document(payment_ref).to_dict()
     if not payment or payment.get("provider") != "cashfree":
         raise HTTPException(404, "Payment not found")
     order_id = payment.get("provider_order_id")
@@ -531,11 +532,11 @@ def _record_refund_problem(payment_id, claimed, message, *, manual=False):
         else datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)
     )
 
-    @firestore.transactional
+    @transactional
     def save(transaction):
-        payment_snapshot = payment_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
         session_snapshot = (
-            session_ref.get(transaction=transaction) if session_ref is not None else None
+            read_document(session_ref, transaction=transaction) if session_ref is not None else None
         )
         current_payment = payment_snapshot.to_dict() or {}
         if not payment_snapshot.exists:
@@ -578,7 +579,7 @@ def _record_refund_problem(payment_id, claimed, message, *, manual=False):
             retry_seconds,
             message[:200],
         )
-    return payment_ref.get().to_dict() or saved
+    return read_document(payment_ref).to_dict() or saved
 
 
 def _save_refund_result(payment_id, claimed, response):
@@ -619,10 +620,10 @@ def _save_refund_result(payment_id, claimed, response):
     payment_ref = payments.document(payment_id)
     session_ref = sessions.document(claimed["service_session_id"])
 
-    @firestore.transactional
+    @transactional
     def save(transaction):
-        payment_snapshot = payment_ref.get(transaction=transaction)
-        session_snapshot = session_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
         current_payment = payment_snapshot.to_dict() or {}
         if not payment_snapshot.exists:
             raise HTTPException(404, "Payment not found")
@@ -677,9 +678,9 @@ def _process_payment_refund(payment_id):
     payment_ref = payments.document(payment_id)
     now = datetime.now(timezone.utc)
 
-    @firestore.transactional
+    @transactional
     def claim(transaction):
-        snapshot = payment_ref.get(transaction=transaction)
+        snapshot = read_document(payment_ref, transaction=transaction)
         payment = snapshot.to_dict() or {}
         if (
             not snapshot.exists
@@ -696,7 +697,7 @@ def _process_payment_refund(payment_id):
             session_id = payment.get("service_session_id")
             session_ref = sessions.document(session_id) if isinstance(session_id, str) else None
             session_snapshot = (
-                session_ref.get(transaction=transaction) if session_ref is not None else None
+                read_document(session_ref, transaction=transaction) if session_ref is not None else None
             )
             transaction.update(payment_ref, {
                 "refund_manual_review": True,
@@ -739,7 +740,7 @@ def _process_payment_refund(payment_id):
 
     claimed = claim(db.transaction())
     if not claimed:
-        return payment_ref.get().to_dict()
+        return read_document(payment_ref).to_dict()
 
     payload = {
         "refund_id": claimed["refund_id"],
@@ -798,7 +799,7 @@ def _process_payment_refund(payment_id):
 def verify_session_payment(
     session_id: str,
     payment_id: str,
-    user=Depends(require_roles("user")),
+    user=Depends(require_roles("user", fresh=True)),
 ):
     _, payment = _get_owned_payment(session_id, payment_id, user["uid"])
     payment = _refresh_payment_from_cashfree(payment_id, payment)
@@ -808,7 +809,7 @@ def verify_session_payment(
 def _process_gateway_payment(payment_id, actual, event_type=None, *, payment=None):
     payment_ref = payments.document(payment_id)
     if payment is None:
-        payment = payment_ref.get().to_dict()
+        payment = read_document(payment_ref).to_dict()
 
     if not payment or payment.get("provider") != "cashfree":
         raise HTTPException(404, "Payment not found")
@@ -869,14 +870,14 @@ def _process_gateway_payment(payment_id, actual, event_type=None, *, payment=Non
 
     event_ref = payment_events.document(event_id)
 
-    @firestore.transactional
+    @transactional
     def update(transaction):
         # Use a separate local variable inside the transaction.
         transaction_status = next_status
 
-        payment_snapshot = payment_ref.get(transaction=transaction)
-        session_snapshot = session_ref.get(transaction=transaction)
-        event_snapshot = event_ref.get(transaction=transaction)
+        payment_snapshot = read_document(payment_ref, transaction=transaction)
+        session_snapshot = read_document(session_ref, transaction=transaction)
+        event_snapshot = read_document(event_ref, transaction=transaction)
 
         current_payment = payment_snapshot.to_dict() or {}
         current_session = session_snapshot.to_dict() or {}
@@ -973,7 +974,7 @@ def _process_gateway_payment(payment_id, actual, event_type=None, *, payment=Non
                     .document(current_session.get("professional_id", ""))
                 )
 
-                profile_snapshot = profile_ref.get(transaction=transaction)
+                profile_snapshot = read_document(profile_ref, transaction=transaction)
 
                 reservation = (
                     profile_snapshot.to_dict() or {}
@@ -1072,7 +1073,7 @@ async def cashfree_webhook(request: Request):
     if not isinstance(order_id, str) or gateway_payment_id is None:
         raise HTTPException(400, "Cashfree webhook is missing order identifiers")
     query = payments.where(filter=FieldFilter("provider_order_id", "==", order_id)).limit(1)
-    documents = await run_in_threadpool(lambda: list(query.stream()))
+    documents = await run_in_threadpool(lambda: list(read_stream(query)))
     if not documents:
         raise HTTPException(404, "Cashfree order not found")
     payment_id = documents[0].id
