@@ -2,9 +2,16 @@ import { io, type Socket } from "socket.io-client";
 import { firebaseIdToken } from "./firebase.ts";
 import type { PresenceStatus } from "./backend.ts";
 
-const presenceLabels = { online: "Available", away: "Away", busy: "Busy", offline: "Offline", unknown: "Status unavailable" } as const;
+const presenceLabels = {
+  online: "Available",
+  away: "Away",
+  busy: "Busy",
+  offline: "Offline",
+  unknown: "Status unavailable",
+} as const;
 export type ChatPresence = PresenceStatus | "unknown";
-export const chatPresenceLabel = (status: ChatPresence = "unknown") => presenceLabels[status];
+export const chatPresenceLabel = (status: ChatPresence = "unknown") =>
+  presenceLabels[status];
 
 export type ChatProfessional = {
   id: string;
@@ -56,8 +63,15 @@ type SendResponse = {
 };
 
 type ServerToClientEvents = {
-  chat_request: (data: { conversation_id: string; requester_id: string; requested_at: string }) => void;
-  voice_call_request: (data: { session_id: string; requested_at: string }) => void;
+  chat_request: (data: {
+    conversation_id: string;
+    requester_id: string;
+    requested_at: string;
+  }) => void;
+  voice_call_request: (data: {
+    session_id: string;
+    requested_at: string;
+  }) => void;
   voice_call_status: (data: { session_id: string; status: string }) => void;
   receive_message: (message: BackendChatMessage) => void;
   chat_status: (data: {
@@ -66,7 +80,10 @@ type ServerToClientEvents = {
     request_status?: string;
     requested_at?: string;
   }) => void;
-  chat_notification: (data: { conversation_id: string; message_id: string }) => void;
+  chat_notification: (data: {
+    conversation_id: string;
+    message_id: string;
+  }) => void;
   typing: (data: { sender: string }) => void;
   stop_typing: (data: { sender: string }) => void;
 };
@@ -126,8 +143,11 @@ function isProfessional(value: unknown): value is ChatProfessional {
     typeof value.is_therapist === "boolean" &&
     typeof value.audio_call_enabled === "boolean" &&
     typeof value.video_call_enabled === "boolean" &&
-    (value.availability_status === "available" || value.availability_status === "away") &&
-    (value.presence_status === undefined || (typeof value.presence_status === "string" && Object.hasOwn(presenceLabels, value.presence_status)))
+    (value.availability_status === "available" ||
+      value.availability_status === "away") &&
+    (value.presence_status === undefined ||
+      (typeof value.presence_status === "string" &&
+        Object.hasOwn(presenceLabels, value.presence_status)))
   );
 }
 
@@ -142,7 +162,9 @@ export function isChatConversation(value: unknown): value is ChatConversation {
     new Set(value.participants).size === 2 &&
     typeof value.user_id === "string" &&
     typeof value.professional_id === "string" &&
-    (value.status === "inactive" || value.status === "active" || value.status === "blocked") &&
+    (value.status === "inactive" ||
+      value.status === "active" ||
+      value.status === "blocked") &&
     (value.request_status === "requested" ||
       value.request_status === "accepted" ||
       value.request_status === "declined" ||
@@ -151,7 +173,9 @@ export function isChatConversation(value: unknown): value is ChatConversation {
   );
 }
 
-export function isBackendChatMessage(value: unknown): value is BackendChatMessage {
+export function isBackendChatMessage(
+  value: unknown,
+): value is BackendChatMessage {
   return (
     isRecord(value) &&
     typeof value.conversation_id === "string" &&
@@ -212,7 +236,9 @@ export async function listChatProfessionals(): Promise<ChatProfessional[]> {
   return professionals;
 }
 
-export async function getChatProfessional(id: string): Promise<ChatProfessional> {
+export async function getChatProfessional(
+  id: string,
+): Promise<ChatProfessional> {
   const body = await request(`/chat/professionals/${encodeURIComponent(id)}`);
   if (!isProfessional(body)) {
     throw new Error("Chat API returned an invalid professional profile.");
@@ -220,8 +246,11 @@ export async function getChatProfessional(id: string): Promise<ChatProfessional>
   return body;
 }
 
-export async function requestChat(professionalId: string): Promise<ChatConversation> {
-  if (!professionalId.trim()) throw new Error("Choose a professional before requesting a chat.");
+export async function requestChat(
+  professionalId: string,
+): Promise<ChatConversation> {
+  if (!professionalId.trim())
+    throw new Error("Choose a professional before requesting a chat.");
   const body = await request("/chat/conversations", {
     method: "POST",
     body: JSON.stringify({ professional_id: professionalId }),
@@ -234,33 +263,55 @@ export async function requestChat(professionalId: string): Promise<ChatConversat
 
 export async function listChatConversations(): Promise<ChatConversation[]> {
   const body = await request("/chat/conversations");
-  if (!isRecord(body) || !Array.isArray(body.items) || !body.items.every(isChatConversation)) {
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.items) ||
+    !body.items.every(isChatConversation)
+  ) {
     throw new Error("Chat API returned invalid conversations.");
   }
   return body.items;
 }
 
-export async function getChatConversation(conversationId: string): Promise<ChatConversation> {
-  const body = await request(`/chat/conversations/${encodeURIComponent(conversationId)}`);
+export async function getChatConversation(
+  conversationId: string,
+): Promise<ChatConversation> {
+  const body = await request(
+    `/chat/conversations/${encodeURIComponent(conversationId)}`,
+  );
   if (!isRecord(body) || !isChatConversation(body.conversation)) {
     throw new Error("Chat API returned an invalid conversation.");
   }
   return body.conversation;
 }
 
-export async function endChatConversation(conversationId: string, requestedAt: string): Promise<void> {
-  const body = await request(`/chat/conversations/${encodeURIComponent(conversationId)}/end`, {
-    method: "POST",
-    body: JSON.stringify({ requested_at: requestedAt }),
-  });
-  if (!isRecord(body) || !isChatConversation(body.conversation) || body.conversation.request_status !== "ended") {
+export async function endChatConversation(
+  conversationId: string,
+  requestedAt: string,
+): Promise<void> {
+  const body = await request(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/end`,
+    {
+      method: "POST",
+      body: JSON.stringify({ requested_at: requestedAt }),
+    },
+  );
+  if (
+    !isRecord(body) ||
+    !isChatConversation(body.conversation) ||
+    body.conversation.request_status !== "ended"
+  ) {
     throw new Error("The server did not confirm that the chat ended.");
   }
 }
 
 export async function listChatRequests(): Promise<ChatConversation[]> {
   const body = await request("/chat/requests");
-  if (!isRecord(body) || !Array.isArray(body.items) || !body.items.every(isChatConversation)) {
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.items) ||
+    !body.items.every(isChatConversation)
+  ) {
     throw new Error("Chat API returned invalid chat requests.");
   }
   return body.items;
@@ -272,7 +323,10 @@ export async function respondToChatRequest(
 ): Promise<ChatConversation> {
   const body = await request(
     `/chat/conversations/${encodeURIComponent(conversation.id)}/respond`,
-    { method: "POST", body: JSON.stringify({ accept, requested_at: conversation.requested_at }) },
+    {
+      method: "POST",
+      body: JSON.stringify({ accept, requested_at: conversation.requested_at }),
+    },
   );
   if (!isRecord(body) || !isChatConversation(body.conversation)) {
     throw new Error("Chat API returned an invalid conversation.");
@@ -280,15 +334,21 @@ export async function respondToChatRequest(
   return body.conversation;
 }
 
-export function listenForChatRequests(onRequest: () => void, onError: (error: Error) => void) {
+export function listenForChatRequests(
+  onRequest: () => void,
+  onError: (error: Error) => void,
+) {
   const socket: ChatSocket = io(SOCKET_URL, {
     autoConnect: false,
     auth: (callback) => {
       void firebaseIdToken().then(
         (token) => callback({ token }),
-        (error: unknown) => onError(
-          error instanceof Error ? error : new Error("Could not authenticate the chat connection."),
-        ),
+        (error: unknown) =>
+          onError(
+            error instanceof Error
+              ? error
+              : new Error("Could not authenticate the chat connection."),
+          ),
       );
     },
     reconnection: true,
@@ -306,9 +366,10 @@ export function listenForChatRequests(onRequest: () => void, onError: (error: Er
 }
 
 export type VoiceCallEventHandlers = {
-  onRequest: () => void;
-  onStatus: () => void;
+  onRequest: (data: { session_id: string }) => void;
+  onStatus: (data: { session_id: string; status: string }) => void;
   onError: (error: Error) => void;
+  onConnect?: () => void;
 };
 
 export function listenForVoiceCallEvents(handlers: VoiceCallEventHandlers) {
@@ -317,9 +378,12 @@ export function listenForVoiceCallEvents(handlers: VoiceCallEventHandlers) {
     auth: (callback) => {
       void firebaseIdToken().then(
         (token) => callback({ token }),
-        (error: unknown) => handlers.onError(
-          error instanceof Error ? error : new Error("Could not authenticate the voice connection."),
-        ),
+        (error: unknown) =>
+          handlers.onError(
+            error instanceof Error
+              ? error
+              : new Error("Could not authenticate the voice connection."),
+          ),
       );
     },
     reconnection: true,
@@ -328,6 +392,11 @@ export function listenForVoiceCallEvents(handlers: VoiceCallEventHandlers) {
   socket.on("voice_call_request", handlers.onRequest);
   socket.on("voice_call_status", handlers.onStatus);
   socket.on("connect_error", handlers.onError);
+
+  socket.on("connect", () => {
+    handlers.onConnect?.();
+  });
+
   socket.connect();
   return () => socket.disconnect();
 }
@@ -343,9 +412,12 @@ export function connectChat(
     auth: (callback) => {
       void firebaseIdToken().then(
         (token) => callback({ token }),
-        (error: unknown) => handlers.onError(
-          error instanceof Error ? error : new Error("Could not authenticate the chat connection."),
-        ),
+        (error: unknown) =>
+          handlers.onError(
+            error instanceof Error
+              ? error
+              : new Error("Could not authenticate the chat connection."),
+          ),
       );
     },
     reconnection: true,
@@ -370,41 +442,54 @@ export function connectChat(
   function joinConversation() {
     if (!socket.connected || joined || joining || ended) return;
     joining = true;
-    socket.timeout(10_000).emit(
-      "join_conversation",
-      { conversation_id: conversationId },
-      (timeoutError, response) => {
-        joining = false;
-        if (!socket.connected || ended) return;
-        if (timeoutError) {
-          joined = false;
-          handlers.onConnectionChange(false);
-          handlers.onError(new Error("The server did not respond while joining the chat."));
-          return;
-        }
-        if (response.request_status === "ended") {
-          chatEnded();
-          return;
-        }
-        if (response.request_status === "requested" || response.request_status === "declined") {
-          handlers.onStatus(response.request_status);
-          return;
-        }
-        if (response.error || !response.conversation) {
-          joined = false;
-          handlers.onConnectionChange(false);
-          handlers.onError(new Error(response.error ?? "Could not join this conversation."));
-          return;
-        }
-        joined = true;
-        requestedAt = response.conversation.requested_at;
-        active = response.conversation.status === "active";
-        handlers.onHistory(Array.isArray(response.messages) ? response.messages.filter(isBackendChatMessage) : []);
-        handlers.onStatus(response.conversation.request_status);
-        if (active) handlers.onStatus("active");
-        handlers.onConnectionChange(true);
-      },
-    );
+    socket
+      .timeout(10_000)
+      .emit(
+        "join_conversation",
+        { conversation_id: conversationId },
+        (timeoutError, response) => {
+          joining = false;
+          if (!socket.connected || ended) return;
+          if (timeoutError) {
+            joined = false;
+            handlers.onConnectionChange(false);
+            handlers.onError(
+              new Error("The server did not respond while joining the chat."),
+            );
+            return;
+          }
+          if (response.request_status === "ended") {
+            chatEnded();
+            return;
+          }
+          if (
+            response.request_status === "requested" ||
+            response.request_status === "declined"
+          ) {
+            handlers.onStatus(response.request_status);
+            return;
+          }
+          if (response.error || !response.conversation) {
+            joined = false;
+            handlers.onConnectionChange(false);
+            handlers.onError(
+              new Error(response.error ?? "Could not join this conversation."),
+            );
+            return;
+          }
+          joined = true;
+          requestedAt = response.conversation.requested_at;
+          active = response.conversation.status === "active";
+          handlers.onHistory(
+            Array.isArray(response.messages)
+              ? response.messages.filter(isBackendChatMessage)
+              : [],
+          );
+          handlers.onStatus(response.conversation.request_status);
+          if (active) handlers.onStatus("active");
+          handlers.onConnectionChange(true);
+        },
+      );
   }
 
   socket.on("connect", joinConversation);
@@ -422,7 +507,11 @@ export function connectChat(
   });
 
   socket.on("receive_message", (message) => {
-    if (active && message.conversation_id === conversationId && isBackendChatMessage(message)) {
+    if (
+      active &&
+      message.conversation_id === conversationId &&
+      isBackendChatMessage(message)
+    ) {
       handlers.onMessage(message);
     }
   });
@@ -430,7 +519,12 @@ export function connectChat(
   socket.on("chat_status", (data) => {
     if (ended || data.conversation_id !== conversationId) return;
     if (data.request_status === "ended") {
-      if (!requestedAt || !data.requested_at || requestedAt === data.requested_at) chatEnded();
+      if (
+        !requestedAt ||
+        !data.requested_at ||
+        requestedAt === data.requested_at
+      )
+        chatEnded();
       return;
     }
     if (data.request_status) handlers.onStatus(data.request_status);
@@ -438,7 +532,10 @@ export function connectChat(
       active = data.status === "active";
       if (!active || joined) handlers.onStatus(data.status);
     }
-    if (!joined && (data.request_status === "accepted" || data.status === "active")) {
+    if (
+      !joined &&
+      (data.request_status === "accepted" || data.status === "active")
+    ) {
       joinConversation();
     }
   });
@@ -456,33 +553,44 @@ export function connectChat(
           reject(new Error("The chat is not active yet."));
           return;
         }
-        socket.timeout(10_000).emit(
-          "send_message",
-          { conversation_id: conversationId, message, message_id: messageId },
-          (timeoutError, response) => {
-            if (timeoutError) {
-              reject(new Error("The server did not acknowledge the message. Try again."));
-              return;
-            }
-            if (response.request_status === "ended") chatEnded();
-            if (response.error) {
-              reject(new Error(response.error));
-              return;
-            }
-            if (response.status !== "Message sent successfully" || !isBackendChatMessage(response.message)) {
-              reject(new Error("The server did not confirm the message."));
-              return;
-            }
-            resolve(response.message);
-          },
-        );
+        socket
+          .timeout(10_000)
+          .emit(
+            "send_message",
+            { conversation_id: conversationId, message, message_id: messageId },
+            (timeoutError, response) => {
+              if (timeoutError) {
+                reject(
+                  new Error(
+                    "The server did not acknowledge the message. Try again.",
+                  ),
+                );
+                return;
+              }
+              if (response.request_status === "ended") chatEnded();
+              if (response.error) {
+                reject(new Error(response.error));
+                return;
+              }
+              if (
+                response.status !== "Message sent successfully" ||
+                !isBackendChatMessage(response.message)
+              ) {
+                reject(new Error("The server did not confirm the message."));
+                return;
+              }
+              resolve(response.message);
+            },
+          );
       });
     },
     startTyping() {
-      if (joined && active) socket.emit("typing", { conversation_id: conversationId });
+      if (joined && active)
+        socket.emit("typing", { conversation_id: conversationId });
     },
     stopTyping() {
-      if (joined && active) socket.emit("stop_typing", { conversation_id: conversationId });
+      if (joined && active)
+        socket.emit("stop_typing", { conversation_id: conversationId });
     },
     close() {
       socket.disconnect();

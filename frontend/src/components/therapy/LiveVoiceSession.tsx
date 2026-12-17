@@ -52,7 +52,8 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       // Auto-fetch credentials for active/accepted+paid sessions
       if (
         !tokenRef.current &&
-        (current.status === "active" || (current.status === "accepted" && current.payment_status === "paid"))
+        (current.status === "active" ||
+          (current.status === "accepted" && current.payment_status === "paid"))
       ) {
         tokenRef.current = true;
         try {
@@ -64,11 +65,16 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       }
 
       // Reset tokenRef when session is no longer active/accepted so we can re-fetch on rejoin
-      if (current.status !== "active" && !(current.status === "accepted" && current.payment_status === "paid")) {
+      if (
+        current.status !== "active" &&
+        !(current.status === "accepted" && current.payment_status === "paid")
+      ) {
         tokenRef.current = false;
       }
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : "Could not load this call.");
+      setProblem(
+        error instanceof Error ? error.message : "Could not load this call.",
+      );
     } finally {
       loadingRef.current = false;
       setLoading(false);
@@ -85,27 +91,58 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       } catch (error) {
         lastError = error;
         if (attempt < 2) {
-          await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, 500 * (attempt + 1)),
+          );
         }
       }
     }
-    throw lastError instanceof Error ? lastError : new Error("Could not start the paid call timer.");
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Could not start the paid call timer.");
   }, [sessionId, refresh]);
 
   useEffect(() => {
-    const initialRefresh = window.setTimeout(() => void refresh(), 0);
-    const interval = window.setInterval(() => void refresh(), 3000);
+    // Initial session data
+    void refresh();
+
+    // Listen for real-time call events
     const stopListening = listenForVoiceCallEvents({
-      onRequest: () => void refresh(),
-      onStatus: () => void refresh(),
-      onError: (error) => setProblem(error.message),
+      onRequest: (data) => {
+        if (data.session_id === sessionId) {
+          void refresh();
+        }
+      },
+
+      onStatus: (data) => {
+        if (data.session_id === sessionId) {
+          void refresh();
+        }
+      },
+
+      onConnect: () => {
+        void refresh();
+      },
+
+      onError: (error) => {
+        setProblem(error.message);
+      },
     });
+
+    // Backup synchronization in every 1 min = 60000 ms
+    const interval = window.setInterval(() => void refresh(), 60000);
+
+    const onFocus = () => void refresh();
+
+    window.addEventListener("focus", onFocus);
+
+    // Cleanup
     return () => {
-      window.clearTimeout(initialRefresh);
       window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
       stopListening();
     };
-  }, [refresh]);
+  }, [refresh, sessionId]);
 
   useEffect(() => {
     if (!session?.call_ends_at) return;
@@ -130,7 +167,11 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
           // Keep trying while the deadline has elapsed; the backend also
           // reconciles due calls through its expiry worker.
         }
-        setProblem(error instanceof Error ? error.message : "Could not end the call at its paid time limit.");
+        setProblem(
+          error instanceof Error
+            ? error.message
+            : "Could not end the call at its paid time limit.",
+        );
         retryTimer = window.setTimeout(() => void finishCall(), 2000);
       }
     };
@@ -155,8 +196,8 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
 
   const name = session
     ? currentUser?.uid === session.client_id
-      ? session.professional_name_snapshot ?? "Professional"
-      : session.client_name_snapshot ?? "Member"
+      ? (session.professional_name_snapshot ?? "Professional")
+      : (session.client_name_snapshot ?? "Member")
     : "Professional";
 
   async function leave() {
@@ -190,10 +231,9 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
 
       // Already ended by the other participant.
       router.replace(returnPath);
-
     } catch (error) {
       setProblem(
-        error instanceof Error ? error.message : "Could not end this call."
+        error instanceof Error ? error.message : "Could not end this call.",
       );
       setEnding(false);
     }
@@ -209,17 +249,30 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       setRejoining(true);
       setCallKey((k) => k + 1);
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : "Could not rejoin the call.");
+      setProblem(
+        error instanceof Error ? error.message : "Could not rejoin the call.",
+      );
     }
   }
 
   const ended = !!session && ENDED.includes(session.status);
   const video = session?.session_type === "video";
-  const backLabel = returnPath === "/therapy/sessions" ? "Back to sessions" : "Back to workspace";
-  const alert = problem && <p role="alert" className="max-w-md rounded-2xl border border-destructive px-4 py-3 text-sm">{problem}</p>;
+  const backLabel =
+    returnPath === "/therapy/sessions"
+      ? "Back to sessions"
+      : "Back to workspace";
+  const alert = problem && (
+    <p
+      role="alert"
+      className="max-w-md rounded-2xl border border-destructive px-4 py-3 text-sm"
+    >
+      {problem}
+    </p>
+  );
 
   // Check if we can rejoin: session is completed but paid time remains
-  const canRejoin = !!session &&
+  const canRejoin =
+    !!session &&
     session.status === "completed" &&
     getRemainingPaidTime(session) > 0;
 
@@ -231,12 +284,23 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
   return (
     <main className={`${page} mx-auto max-w-2xl`}>
       <h1 className="text-2xl font-semibold">
-        {session?.session_type === "video" ? "Video call" : "Voice call"} with {name}
+        {session?.session_type === "video" ? "Video call" : "Voice call"} with{" "}
+        {name}
       </h1>
-      {problem && <p role="alert" className="rounded-xl border border-destructive p-3 text-sm">{problem}</p>}
+      {problem && (
+        <p
+          role="alert"
+          className="rounded-xl border border-destructive p-3 text-sm"
+        >
+          {problem}
+        </p>
+      )}
 
       {/* Active call or rejoin - show AgoraAudioCall */}
-      {credentials && (session?.status === "accepted" || session?.status === "active" || (session?.status === "completed" && canRejoin && rejoining)) ? (
+      {credentials &&
+      (session?.status === "accepted" ||
+        session?.status === "active" ||
+        (session?.status === "completed" && canRejoin && rejoining)) ? (
         <>
           <AgoraAudioCall
             key={callKey}
@@ -248,9 +312,14 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
           />
           {ending && <p role="status">Ending the call…</p>}
         </>
-      ) : session?.status === "accepted" && currentUser?.uid === session.client_id && session.payment_status !== "paid" && session.pricing_snapshot ? (
+      ) : session?.status === "accepted" &&
+        currentUser?.uid === session.client_id &&
+        session.payment_status !== "paid" &&
+        session.pricing_snapshot ? (
         <div className="space-y-4 rounded-2xl border p-5">
-          <p role="status">Your session was accepted. Pay securely to unlock the call.</p>
+          <p role="status">
+            Your session was accepted. Pay securely to unlock the call.
+          </p>
           <CashfreePayment
             sessionId={sessionId}
             amountPaise={session.pricing_snapshot.amount_paise}
@@ -259,35 +328,68 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
             onPaid={() => void refresh()}
           />
           {session.payment_status !== "refund_pending" && (
-            <button type="button" className={cta} disabled={ending} onClick={() => void leave()}>
+            <button
+              type="button"
+              className={cta}
+              disabled={ending}
+              onClick={() => void leave()}
+            >
               {ending ? "Cancelling…" : "Cancel request"}
             </button>
           )}
         </div>
-      ) : session?.status === "accepted" && currentUser?.uid !== session.client_id ? (
+      ) : session?.status === "accepted" &&
+        currentUser?.uid !== session.client_id ? (
         <p role="status">Waiting for the customer to complete payment.</p>
       ) : session?.status === "requested" ? (
         <div className="space-y-4 rounded-2xl border p-5">
-          <p role="status">Waiting for {name} to accept. No payment is collected.</p>
-          <button type="button" className={cta} disabled={ending} onClick={() => void leave()}>
+          <p role="status">
+            Waiting for {name} to accept. No payment is collected.
+          </p>
+          <button
+            type="button"
+            className={cta}
+            disabled={ending}
+            onClick={() => void leave()}
+          >
             {ending ? "Cancelling…" : "Cancel request"}
           </button>
         </div>
       ) : canRejoin ? (
         <div className="space-y-4 rounded-2xl border p-5">
-          <p>This call has ended. You have <strong>{remainingMinutes} minute{remainingMinutes !== 1 ? "s" : ""}</strong> remaining in your paid session.</p>
+          <p>
+            This call has ended. You have{" "}
+            <strong>
+              {remainingMinutes} minute{remainingMinutes !== 1 ? "s" : ""}
+            </strong>{" "}
+            remaining in your paid session.
+          </p>
           <button type="button" className={cta} onClick={() => void rejoin()}>
             Join again
           </button>
-          <button type="button" className={cta} data-quiet onClick={() => router.replace(returnPath)}>
+          <button
+            type="button"
+            className={cta}
+            data-quiet
+            onClick={() => router.replace(returnPath)}
+          >
             {backLabel}
           </button>
         </div>
-      ) : session && ["rejected", "cancelled", "expired", "failed", "completed"].includes(session.status) ? (
+      ) : session &&
+        ["rejected", "cancelled", "expired", "failed", "completed"].includes(
+          session.status,
+        ) ? (
         <div className="space-y-4 rounded-2xl border p-5">
           <p>This call is {session.status}.</p>
-          <button type="button" className={cta} onClick={() => router.replace(returnPath)}>
-            {returnPath === "/therapy/sessions" ? "Back to sessions" : "Back to workspace"}
+          <button
+            type="button"
+            className={cta}
+            onClick={() => router.replace(returnPath)}
+          >
+            {returnPath === "/therapy/sessions"
+              ? "Back to sessions"
+              : "Back to workspace"}
           </button>
         </div>
       ) : (
@@ -298,17 +400,35 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
             session?.status === "requested"
               ? `Waiting for ${name} to accept. No payment is collected.`
               : ended
-                ? LIVE_SESSION_LABEL[session.status as keyof typeof LIVE_SESSION_LABEL]
+                ? LIVE_SESSION_LABEL[
+                    session.status as keyof typeof LIVE_SESSION_LABEL
+                  ]
                 : "Preparing your secure voice connection…"
           }
         >
           {alert}
           {session?.status === "requested" ? (
-            <button type="button" className="call-action" data-quiet disabled={ending} onClick={() => void leave()}>
+            <button
+              type="button"
+              className="call-action"
+              data-quiet
+              disabled={ending}
+              onClick={() => void leave()}
+            >
               {ending ? "Cancelling…" : "Cancel request"}
             </button>
           ) : ended || problem ? (
-            <button type="button" className="call-action" onClick={() => router.replace(session?.status === "completed" ? `/therapy/voice/${encodeURIComponent(sessionId)}/ended` : returnPath)}>
+            <button
+              type="button"
+              className="call-action"
+              onClick={() =>
+                router.replace(
+                  session?.status === "completed"
+                    ? `/therapy/voice/${encodeURIComponent(sessionId)}/ended`
+                    : returnPath,
+                )
+              }
+            >
               {backLabel}
             </button>
           ) : null}
