@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar, card, cta, ghost, Loading, page, textLink } from "@/components/shared/ui";
 import { StoredPhoto } from "@/components/shared/FileUpload";
+import { ScheduleForm } from "@/components/therapy/ScheduleForm";
 import { LiveRequestPanel } from "@/components/therapy/LiveRequestPanel";
 import { CONCERNS } from "@/content/concerns";
 import { ApiError } from "@/services/backend";
@@ -67,6 +68,8 @@ export function LiveProfessionalProfile({ id, embedded = false }: { id: string; 
             <h2 className="text-lg font-semibold">Rates and requests</h2>
             <p className="font-bold">{p.prices.join(" · ") || "Rate not listed"}</p>
             <LiveRequestPanel key={p.id} professionalId={p.id} modes={p.bookableModes} />
+            <ScheduleForm key={`schedule:${p.id}`} professional={p.id} modes={p.modes.flatMap((mode) =>
+              mode === "voice" ? ["audio" as const] : mode === "video" ? ["video" as const] : [])} />
             <div className="flex flex-col gap-2 sm:flex-row">
               <Link href={`/friends/chat/${encodeURIComponent(id)}`} className={`${cta} sm:w-auto`}>Request a chat</Link>
               <Link href="/support" className={`${ghost} sm:w-auto`}>Get help</Link>

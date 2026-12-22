@@ -29,6 +29,7 @@ const PRO_TABS = [
 const COMPANION_TABS = [
   { href: "/companion", label: "Home", icon: Home },
   { href: "/companion/chats", label: "Chats", icon: MessagesSquare },
+  { href: "/companion/scheduled", label: "Sessions", icon: CalendarDays },
   { href: "/companion/profile", label: "Profile", icon: IdCard },
   { href: "/account", label: "Account", icon: User },
 ];

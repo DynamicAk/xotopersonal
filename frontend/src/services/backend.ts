@@ -201,6 +201,7 @@ export function createBackend(deps: Deps) {
   }
 
   return {
+    scheduled: <T>(path = "", init?: RequestInit) => call(`/scheduled${path}`, init) as Promise<T>,
     /** Whether there is a signed-in Firebase session. */
     hasToken: async () => (await deps.getToken()) !== null,
     initializeUser: () => call("/users/me", { method: "POST" }) as Promise<AuthMe & { profile_setup_required: boolean }>,

@@ -81,6 +81,7 @@ type ServerToClientEvents = {
   voice_call_status: (data: { session_id: string; status: string; payment_status?: string | null }) => void;
   directory_changed: () => void;
   session_sync_required: () => void;
+  scheduled_booking_changed: (data: { id: string }) => void;
   chat_sync_required: () => void;
   chat_access_changed: (data: { conversation_id: string }) => void;
   receive_message: (message: BackendChatMessage) => void;
@@ -404,6 +405,7 @@ export async function respondToChatRequest(
 
 type NotificationHandlers = {
   onSessionSync?: () => void;
+  onScheduledBookingChange?: ServerToClientEvents["scheduled_booking_changed"];
   onSessionRequest?: ServerToClientEvents["voice_call_request"];
   onSessionStatus?: ServerToClientEvents["voice_call_status"];
   onChatSync?: () => void;
@@ -460,6 +462,9 @@ export function listenForNotifications(handlers: NotificationHandlers) {
     });
     socket.on("chat_sync_required", () => {
       for (const subscriber of notificationSubscribers) subscriber.onChatSync?.();
+    });
+    socket.on("scheduled_booking_changed", (data) => {
+      for (const subscriber of notificationSubscribers) subscriber.onScheduledBookingChange?.(data);
     });
     socket.on("session_sync_required", () => {
       for (const subscriber of notificationSubscribers) subscriber.onSessionSync?.();

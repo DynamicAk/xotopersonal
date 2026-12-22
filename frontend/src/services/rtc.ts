@@ -31,6 +31,7 @@ export interface VoiceCallSession {
     currency: "INR";
     model: "per_minute" | "fixed_price";
   } | null;
+  scheduled_booking_id?: string;
   started_at?: string | null;
   ended_at?: string | null;
   call_ends_at?: string | null;

@@ -1066,16 +1066,23 @@ async def cashfree_webhook(request: Request):
     data = event.get("data") if isinstance(event, dict) else None
     order = data.get("order") if isinstance(data, dict) else None
     payment_data = data.get("payment") if isinstance(data, dict) else None
+    event_type = event.get("type") if isinstance(event, dict) else None
+    # The signature is already verified, so acknowledge signed events we do not
+    # act on (dashboard test pings, unrelated event types, unknown orders) with
+    # 200; otherwise Cashfree marks the endpoint as failing and keeps retrying.
     if not isinstance(order, dict) or not isinstance(payment_data, dict):
-        raise HTTPException(400, "Cashfree webhook is missing payment details")
+        logger.info("Ignoring Cashfree webhook without payment details: type=%s", event_type)
+        return {"status": "ignored"}
     order_id = order.get("order_id")
     gateway_payment_id = payment_data.get("cf_payment_id")
     if not isinstance(order_id, str) or gateway_payment_id is None:
-        raise HTTPException(400, "Cashfree webhook is missing order identifiers")
+        logger.info("Ignoring Cashfree webhook without order identifiers: type=%s", event_type)
+        return {"status": "ignored"}
     query = payments.where(filter=FieldFilter("provider_order_id", "==", order_id)).limit(1)
     documents = await run_in_threadpool(lambda: list(read_stream(query)))
     if not documents:
-        raise HTTPException(404, "Cashfree order not found")
+        logger.info("Ignoring Cashfree webhook for unknown order %s: type=%s", order_id, event_type)
+        return {"status": "ignored"}
     payment_id = documents[0].id
     actual = await run_in_threadpool(
         _cashfree_request,
@@ -1083,7 +1090,7 @@ async def cashfree_webhook(request: Request):
         f"/orders/{order_id}/payments/{gateway_payment_id}",
     )
     await run_in_threadpool(
-        _process_gateway_payment, payment_id, actual, event.get("type"),
+        _process_gateway_payment, payment_id, actual, event_type,
         payment=documents[0].to_dict(),
     )
     return {"status": "accepted"}

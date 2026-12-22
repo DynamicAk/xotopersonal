@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { DurationPicker } from "@/components/companions/DurationPicker";
 import { cta, ghost, textLink } from "@/components/shared/ui";
 import { CashfreePayment } from "@/components/therapy/CashfreePayment";
 import { useNow } from "@/hooks/useNow";
@@ -28,7 +29,7 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
   const [presence, setPresence] = useState<PresenceStatus>();
   const [presenceError, setPresenceError] = useState("");
   const [session, setSession] = useState<RequestState>();
-  const [durationInput, setDurationInput] = useState("15");
+  const [durationMinutes, setDurationMinutes] = useState<number | null>(15);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState<CallMode>();
   const [problem, setProblem] = useState("");
@@ -38,8 +39,6 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
   const deadline = session?.request_expires_at;
   const id = session?.service_session_id;
   const status = session?.status;
-  const durationMinutes = Number(durationInput);
-  const durationIsValid = /^\d{1,3}$/.test(durationInput) && durationMinutes >= 1 && durationMinutes <= 180;
   const requested = status === "requested";
   const now = useNow(requested);
   const canCancel = status !== undefined && canCancelRequest(status);
@@ -119,7 +118,7 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
     setSending(mode);
     setProblem("");
     try {
-      if (!durationIsValid) {
+      if (durationMinutes === null) {
         setProblem("Choose a session duration from 1 to 180 minutes.");
         return false;
       }
@@ -128,7 +127,9 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
       setPresence(undefined);
       return true;
     } catch (error) {
-      setProblem(requestError(error));
+      const message = requestError(error);
+      const unavailable = error instanceof Error && "detail" in error && error.detail === "Professional is not available";
+      setProblem(unavailable ? "This professional is unavailable for an instant call. You can schedule a session below." : message);
       return false;
     } finally {
       locked.current = false;
@@ -164,22 +165,12 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
       {!online && <p role="status">You’re offline. Reconnect to update the request.</p>}
       {(problem || (canCancel && statusError)) && <p role="alert">{problem || statusError}</p>}
       {!session && modes.length > 0 && (
-        <label className="block space-y-1 text-sm font-medium">
-          <span>Session duration (minutes)</span>
-          <input
-            className="w-full rounded-xl border border-input bg-background px-3 py-2"
-            type="number"
-            min={1}
-            max={180}
-            step={1}
-            value={durationInput}
-            onChange={(event) => setDurationInput(event.target.value)}
-            aria-describedby="session-duration-help"
-          />
-          <span id="session-duration-help" className="block text-xs font-normal text-muted-foreground">
+        <div className="space-y-1">
+          <DurationPicker value={durationMinutes} onChange={setDurationMinutes} disabled={busy} label="How long should the session run?" />
+          <p id="session-duration-help" className="text-xs text-muted-foreground">
             Per-minute rates are multiplied by this duration. Fixed-price sessions use the professional’s set price.
-          </span>
-        </label>
+          </p>
+        </div>
       )}
       {status === "accepted" && id && session?.pricing_snapshot && session.payment_status !== "paid" && (
         <CashfreePayment
@@ -217,7 +208,7 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
           <div className="space-y-3">
             <div className="flex flex-wrap gap-3">
             {modes.map((mode) => (
-              <SlideCommit key={mode} width={260} holdMs={900} disabled={!online || (busy && sending !== mode)}
+              <SlideCommit key={mode} width={260} holdMs={900} disabled={!online || presence !== "online" || (busy && sending !== mode)}
                 trackColor={mode === "audio" ? "#5aa9ff" : "#ff8a3d"}
                 label={`Slide for ${CALL_LABEL[mode].toLowerCase()} call`} busyLabel="Sending…" doneLabel="Request sent" errorLabel="Couldn’t send"
                 onConfirm={async () => { if (!(await send(mode))) throw new Error("The request was not sent."); }} />
@@ -226,7 +217,7 @@ export function LiveRequestPanel({ professionalId, modes }: { professionalId: st
             {/* A slide is a drag, so there is always a plain tap as well. */}
             <p className="flex flex-wrap items-center gap-x-3">
               <span>Can’t slide?</span>
-              {modes.map((mode) => <button key={mode} type="button" className={textLink} disabled={!online || busy} onClick={() => void send(mode)}>Tap to request {CALL_LABEL[mode].toLowerCase()}</button>)}
+              {modes.map((mode) => <button key={mode} type="button" className={textLink} disabled={!online || presence !== "online" || busy} onClick={() => void send(mode)}>Tap to request {CALL_LABEL[mode].toLowerCase()}</button>)}
             </p>
           </div>
         </>

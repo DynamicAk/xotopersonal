@@ -34,6 +34,12 @@ def user_room(user_id: str) -> str:
     return f"user:{user_id}"
 
 
+def user_connected(user_id: str) -> bool:
+    return _server is not None and any(
+        _server.manager.get_participants("/", user_room(user_id))
+    )
+
+
 async def emit_to_user(user_id: str, event: str, payload: dict):
     if _server is None:
         raise RuntimeError("Socket.IO server is not configured")
@@ -89,7 +95,7 @@ def start_change_feeds():
         return (
             data.get("status"), additional.get("payment_status"),
             additional.get("refund_manual_review") is True,
-            data.get("started_at"), data.get("call_ends_at"),
+            data.get("started_at"), data.get("call_ends_at") or data.get("scheduled_call_ends_at"),
         )
 
     def publish_session(snapshot, data, state):

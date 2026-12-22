@@ -1,47 +1,21 @@
 "use client";
 
-import { MessageSquare, Phone, Video } from "lucide-react";
+import { MessageSquare } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { FriendsAside } from "@/components/companions/FriendsAside";
 import { MyChats } from "@/components/companions/MyChats";
 import { PersonCard } from "@/components/companions/PersonCard";
-import { card, cta, ghost, Loading } from "@/components/shared/ui";
+import { card, cta, Loading } from "@/components/shared/ui";
 import { useChatProfessionals } from "@/hooks/useChatProfessionals";
 import { cn } from "@/lib/utils";
-import { requestServiceCall } from "@/services/rtc";
 
-// Three actions share one line on a phone.
+// One action per card: the person's page offers chat, voice, video and the call length.
 const compact = "min-h-11 w-auto flex-1 px-3 text-sm sm:flex-none sm:px-5";
 
 export function ChatProfessionalDirectory() {
-  const router = useRouter();
   const [attempt, setAttempt] = useState(0);
   const { people: professionals, problem, loading } = useChatProfessionals(attempt);
-  const [callProblem, setCallProblem] = useState("");
-  const [callBusyId, setCallBusyId] = useState("");
-  const [durationInput, setDurationInput] = useState("15");
-
-  const [failedId, setFailedId] = useState("");
-
-  async function requestCall(professionalId: string, sessionType: "audio" | "video") {
-    const durationMinutes = Number(durationInput);
-    if (!/^\d{1,3}$/.test(durationInput) || durationMinutes < 1 || durationMinutes > 180) {
-      setCallProblem("Choose a call duration from 1 to 180 minutes.");
-      return;
-    }
-    setCallBusyId(`${professionalId}:${sessionType}`);
-    setCallProblem("");
-    try {
-      const session = await requestServiceCall(professionalId, sessionType, durationMinutes);
-      router.push(`/therapy/voice/${encodeURIComponent(session.service_session_id)}`);
-    } catch (error) {
-      setCallProblem(error instanceof Error ? error.message : "Could not request a call.");
-    } finally {
-      setCallBusyId("");
-    }
-  }
 
   return (
     <main className="flex flex-1 flex-col">
@@ -62,19 +36,6 @@ export function ChatProfessionalDirectory() {
           </button>
         </div>
       )}
-      {callProblem && <p role="alert" className="text-sm font-bold text-destructive">{callProblem}</p>}
-      <label className="block max-w-xs space-y-1 text-sm font-medium">
-        <span>Call duration (minutes)</span>
-        <input
-          className="w-full rounded-xl border border-input bg-background px-3 py-2"
-          type="number"
-          min={1}
-          max={180}
-          step={1}
-          value={durationInput}
-          onChange={(event) => setDurationInput(event.target.value)}
-        />
-      </label>
       {loading ? <Loading label="Loading professionals" /> : professionals.length === 0 && !problem ? (
         <p className={card}>No approved professionals are available yet.</p>
       ) : (
@@ -86,27 +47,9 @@ export function ChatProfessionalDirectory() {
             return (
               <li key={professional.id}>
                 <PersonCard person={professional}>
-                  <Link className={cn(cta, compact)} aria-label={`Request a chat with ${name}`} href={`/friends/chat/${encodeURIComponent(professional.id)}`}>
-                    <MessageSquare aria-hidden className="size-4" />Chat
+                  <Link className={cn(cta, compact)} aria-label={`${calls.length ? "Chat or call" : "Chat with"} ${name}`} href={`/friends/chat/${encodeURIComponent(professional.id)}`}>
+                    <MessageSquare aria-hidden className="size-4" />{calls.length ? "Chat or call" : "Chat"}
                   </Link>
-                  {calls.map((sessionType) => {
-                    const busy = callBusyId === `${professional.id}:${sessionType}`;
-                    const Icon = sessionType === "audio" ? Phone : Video;
-                    const label = sessionType === "audio" ? "voice" : "video";
-                    return (
-                      <button
-                        key={sessionType}
-                        type="button"
-                        className={cn(ghost, compact)}
-                        aria-label={busy ? undefined : `Request ${label} call with ${name}`}
-                        disabled={!!callBusyId}
-                        onClick={() => { setFailedId(professional.id); void requestCall(professional.id, sessionType); }}
-                      >
-                        <Icon aria-hidden className="size-4" />{busy ? "Sending…" : sessionType === "audio" ? "Voice" : "Video"}
-                      </button>
-                    );
-                  })}
-                {callProblem && failedId === professional.id && <p role="alert" className="basis-full text-sm font-bold text-destructive sm:pl-15 lg:pl-0">{callProblem}</p>}
                 </PersonCard>
               </li>
             );

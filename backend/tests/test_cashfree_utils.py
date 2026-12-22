@@ -27,6 +27,10 @@ class CashfreeUtilityTests(unittest.TestCase):
             hmac.new(secret.encode(), timestamp.encode() + body, hashlib.sha256).digest()
         ).decode()
         self.assertTrue(verify_webhook_signature(timestamp, body, signature, secret))
+        dotted = base64.b64encode(
+            hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).digest()
+        ).decode()
+        self.assertFalse(verify_webhook_signature(timestamp, body, dotted, secret))
         self.assertFalse(verify_webhook_signature(timestamp, body + b" ", signature, secret))
         self.assertFalse(verify_webhook_signature(timestamp, body, signature, "wrong-secret"))
 

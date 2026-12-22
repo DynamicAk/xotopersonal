@@ -8,7 +8,8 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 
 # Our backend modules
@@ -16,6 +17,7 @@ from routes.auth import router as auth_router, users_router
 from routes.chat import router as chat_router
 from routes.session_rtc import router as session_rtc_router
 from routes.sessions import router as sessions_router
+from routes.scheduled import router as scheduled_router
 from routes.professionals import router as professionals_router
 from routes.presence import router as presence_router
 from routes.storage import router as storage_router
@@ -88,11 +90,20 @@ async def lifespan(_app):
 
 fastapi_app = FastAPI(title="Xoto Backend", lifespan=lifespan)
 
+
+@fastapi_app.exception_handler(HTTPException)
+async def log_rejected_request(request: Request, exc: HTTPException):
+    # Access logs show only the status code; log why a request was refused so
+    # 4xx/5xx responses (for example 409 on POST /sessions) can be diagnosed.
+    if exc.status_code >= 400 and exc.status_code != 401 and isinstance(exc.detail, str):
+        logger.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
+    return await http_exception_handler(request, exc)
+
 fastapi_app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
@@ -150,6 +161,7 @@ async def health():
 fastapi_app.include_router(auth_router)
 fastapi_app.include_router(users_router)
 fastapi_app.include_router(sessions_router)
+fastapi_app.include_router(scheduled_router)
 fastapi_app.include_router(session_rtc_router)
 fastapi_app.include_router(professionals_router)
 fastapi_app.include_router(presence_router)

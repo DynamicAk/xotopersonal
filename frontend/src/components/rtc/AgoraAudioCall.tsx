@@ -17,6 +17,7 @@ interface AgoraAudioCallProps {
   credentials: AgoraCallCredentials;
   mediaType?: "audio" | "video";
   renewCredentials?: () => Promise<AgoraCallCredentials>;
+  renewalKey?: string | null;
   onPeerConnected?: () => Promise<void>;
   onLeave?: () => void;
   peerName?: string;
@@ -34,6 +35,7 @@ export function AgoraAudioCall({
   credentials,
   mediaType = "audio",
   renewCredentials,
+  renewalKey,
   onPeerConnected,
   onLeave,
   peerName,
@@ -67,6 +69,21 @@ export function AgoraAudioCall({
   useEffect(() => {
     renewRef.current = renewCredentials;
   }, [renewCredentials]);
+
+  useEffect(() => {
+    if (!renewalKey || callState !== "connected" || !clientRef.current) return;
+    const client = clientRef.current;
+    if (Date.parse(credentials.expiresAt) >= Date.parse(renewalKey) - 1_000) return;
+    let active = true;
+    void renewRef.current?.().then(async (next) => {
+      if (active && next.channelName === credentials.channelName && String(next.uid) === String(credentials.uid)) {
+        await client.renewToken(next.token);
+      }
+    }).catch((failure: unknown) => {
+      if (active) setError(messageOf(failure));
+    });
+    return () => { active = false; };
+  }, [renewalKey, callState, credentials]);
 
   const cleanup = useCallback(async (): Promise<void> => {
     const microphone = microphoneRef.current;

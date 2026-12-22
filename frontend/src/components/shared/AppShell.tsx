@@ -6,6 +6,7 @@ import { CrisisLink } from "@/components/shared/CrisisLink";
 import { MemberOnly } from "@/components/shared/RoleGate";
 import { BottomStack, HomeLink, SiteNav, TabBar } from "@/components/shared/TabBar";
 import { Wordmark } from "@/components/shared/Wordmark";
+import { ScheduledReminders } from "@/components/therapy/ScheduledReminders";
 import { RequestDock } from "@/components/therapy/RequestDock";
 import "@/app/therapy.css";
 
@@ -29,6 +30,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <PageTransition><MemberOnly>{children}</MemberOnly></PageTransition>
       {/* One sticky stack: a waiting request sits on the tabs and never covers them. */}
       <BottomStack>
+        <ScheduledReminders />
         <RequestDock />
         <DeskDock />
         <TabBar />

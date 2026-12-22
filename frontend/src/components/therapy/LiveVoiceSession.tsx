@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AgoraAudioCall } from "@/components/rtc/AgoraAudioCall";
+import { useNow } from "@/hooks/useNow";
+import { clock } from "@/services/sessions";
 import { cta, Loading, page } from "@/components/shared/ui";
 import { CashfreePayment } from "@/components/therapy/CashfreePayment";
 import { CallStage } from "@/components/rtc/CallStage";
@@ -57,7 +59,7 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       if (
         !tokenRef.current &&
         (current.status === "active" ||
-          (current.status === "accepted" && current.payment_status === "paid"))
+          (current.status === "accepted" && (current.scheduled_booking_id || current.payment_status === "paid")))
       ) {
         tokenRef.current = true;
         try {
@@ -71,7 +73,7 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       // Reset tokenRef when session is no longer active/accepted so we can re-fetch on rejoin
       if (
         current.status !== "active" &&
-        !(current.status === "accepted" && current.payment_status === "paid")
+        !(current.status === "accepted" && (current.scheduled_booking_id || current.payment_status === "paid"))
       ) {
         tokenRef.current = false;
       }
@@ -136,8 +138,6 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       },
     });
 
-    // Backup synchronization in every 1 min = 60000 ms
-    const interval = window.setInterval(() => void refresh(), 60000);
 
     const onFocus = () => void refresh();
 
@@ -146,15 +146,21 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
     // Cleanup
     return () => {
       window.clearTimeout(initial);
-      window.clearInterval(interval);
       pendingRefresh.current = null;
       window.removeEventListener("focus", onFocus);
       stopListening();
     };
   }, [refresh, sessionId]);
 
+  const instant = !!session && !session.scheduled_booking_id;
   useEffect(() => {
-    if (!session?.call_ends_at) return;
+    if (!instant) return;
+    const interval = window.setInterval(() => void refresh(), 60000);
+    return () => window.clearInterval(interval);
+  }, [instant, refresh]);
+
+  useEffect(() => {
+    if (!session?.call_ends_at || session.scheduled_booking_id) return;
     const callEndsAt = Date.parse(session.call_ends_at);
     if (!Number.isFinite(callEndsAt)) return;
 
@@ -193,11 +199,13 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
       window.clearTimeout(timer);
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
-  }, [session?.call_ends_at, sessionId, refresh]);
+  }, [session?.call_ends_at, session?.scheduled_booking_id, sessionId, refresh]);
 
   const currentUser = getUser();
   const returnPath =
-    currentUser?.door === "therapist"
+    session?.scheduled_booking_id && currentUser?.uid === session.professional_id
+      ? (currentUser?.door === "companion" ? "/companion/scheduled" : "/therapy/pro/sessions")
+      : currentUser?.door === "therapist"
       ? "/therapy/pro"
       : currentUser?.door === "companion"
         ? "/companion/chats"
@@ -282,11 +290,16 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
   // Check if we can rejoin: session is completed but paid time remains
   const canRejoin =
     !!session &&
-    session.status === "completed" &&
+    !session.scheduled_booking_id && session.status === "completed" &&
     getRemainingPaidTime(session) > 0;
 
   const remainingSeconds = canRejoin ? getRemainingPaidTime(session) : 0;
   const remainingMinutes = Math.ceil(remainingSeconds / 60);
+
+  const now = useNow(!!session?.scheduled_booking_id && session.status === "active");
+  const scheduledLeft = session?.scheduled_booking_id && session.status === "active" && session.call_ends_at
+    ? Math.max(0, Math.ceil((Date.parse(session.call_ends_at) - now) / 1000))
+    : undefined;
 
   if (loading && !session) return <Loading label="Loading call" />;
 
@@ -305,6 +318,11 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
         </p>
       )}
 
+      {scheduledLeft !== undefined && (
+        <p role={scheduledLeft === 0 ? "alert" : undefined}>
+          {scheduledLeft > 0 ? `${clock(scheduledLeft)} remaining` : "Booked time has ended. End the call when ready."}
+        </p>
+      )}
       {/* Active call or rejoin - show AgoraAudioCall */}
       {credentials &&
       (session?.status === "accepted" ||
@@ -316,7 +334,8 @@ export function LiveVoiceSession({ sessionId }: { sessionId: string }) {
             credentials={credentials}
             mediaType={session?.session_type === "video" ? "video" : "audio"}
             renewCredentials={() => getSessionRtcCredentials(sessionId)}
-            onPeerConnected={confirmConnected}
+            renewalKey={session?.scheduled_booking_id ? session.call_ends_at : undefined}
+            onPeerConnected={session?.scheduled_booking_id ? undefined : confirmConnected}
             onLeave={() => void leave()}
           />
           {ending && <p role="status">Ending the call…</p>}

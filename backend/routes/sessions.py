@@ -19,6 +19,7 @@ from routes.auth import current_user, require_roles
 from routes.presence import get_presence
 from routes.professionals import approved
 from google.cloud.firestore_v1.base_query import FieldFilter
+from scheduled_store import active_lock, finish_service, reconcile_service, set_call_lock
 from session_lifecycle import expired, matching_reservation, transition_allowed, REQUEST_TTL, ACCEPT_TTL, SIMULATION_TTL, TERMINAL, request_blocked
 
 router = APIRouter(prefix="/sessions", tags=["Service Sessions"])
@@ -158,6 +159,9 @@ def projection(data):
               "secured_amount_paise")
     result = {key: data.get(key) for key in fields}
     additional = data.get("additional_data") or {}
+    if data.get("scheduled_booking_id"):
+        result["scheduled_booking_id"] = data["scheduled_booking_id"]
+        result["call_ends_at"] = data.get("scheduled_call_ends_at")
     result["payment_status"] = additional.get("payment_status")
     result["refund_manual_review"] = additional.get("refund_manual_review") is True
     for key in ("client_name_snapshot", "professional_name_snapshot"):
@@ -249,6 +253,10 @@ def recover_reservation(pid):
             return profile
         if data.get("status") in TERMINAL:
             transaction.update(profile_ref, {"reservation": None, "updated_at": firestore.SERVER_TIMESTAMP})
+        elif data.get("scheduled_booking_id"):
+            current = reconcile_service(transaction, ref, data, profile_ref, profile, datetime.now(timezone.utc))
+            if current["status"] not in TERMINAL:
+                return profile
         elif expired(data, datetime.now(timezone.utc)):
             expire_write(transaction, ref, data, profile_ref, profile)
         else:
@@ -266,6 +274,10 @@ def read_session(session_id, user):
     def read(transaction):
         data = read_document(ref, transaction=transaction).to_dict()
         actor_for(data, user)
+        if data.get("scheduled_booking_id"):
+            p = profiles.document(data["professional_id"])
+            profile = read_document(p, transaction=transaction).to_dict() or {}
+            return reconcile_service(transaction, ref, data, p, profile, datetime.now(timezone.utc)), False
         if expired(data, datetime.now(timezone.utc)):
             p = profiles.document(data["professional_id"])
             profile = read_document(p, transaction=transaction).to_dict() or {}
@@ -362,6 +374,14 @@ def mutate_locked(ref, initial, action, user, simulate=False):
         p = profiles.document(data["professional_id"])
         profile = read_document(p, transaction=transaction).to_dict() or {}
         now = datetime.now(timezone.utc)
+        if data.get("scheduled_booking_id"):
+            if action != "end":
+                raise HTTPException(409, "Manage this call through its scheduled booking")
+            current = reconcile_service(transaction, ref, data, p, profile, now)
+            if current["status"] in TERMINAL:
+                return current
+            return finish_service(transaction, ref, data, p, profile, now,
+                                  reason="end_by_" + ("user" if actor == "client" else actor))
         if expired(data, now):
             changes = expire_write(transaction, ref, data, p, profile, return_changes=True)
             return {**data, **changes, "status": changes["status"] if action == "end" else "expired"}
@@ -450,6 +470,11 @@ def mutate_locked(ref, initial, action, user, simulate=False):
             if mode != "chat" and profile.get(mode + "_call_enabled") is not True:
                 raise HTTPException(409, "Call type disabled")
             deadline = now + ACCEPT_TTL
+            if mode in {"audio", "video"}:
+                if (active_lock(data["client_id"], transaction, now, legacy_client=True)
+                        or active_lock(data["professional_id"], transaction, now)):
+                    raise HTTPException(409, "The customer already has an active call")
+                set_call_lock(transaction, data["client_id"], session_id, deadline)
             changes.update(status="accepted", accepted_at=firestore.SERVER_TIMESTAMP,
                            pricing_snapshot=None if mode == "chat" else price_snapshot(profile, mode, data["duration_minutes"]),
                            additional_data={**data.get("additional_data", {}), "day3_deadline": deadline})
@@ -527,7 +552,20 @@ async def end_session(session_id: str, user=Depends(current_user)):
         session.get("end_reason"),
         session.get("duration_seconds"),
     )
-    if result["status"] in {"completed", "cancelled"}:
+    if result["status"] in {"completed", "cancelled"} or (
+        result["status"] == "expired" and session.get("scheduled_booking_id")
+    ):
+        await disconnect_session(session)
+    if session.get("scheduled_booking_id"):
+        from sockets.manager import emit_to_user
+        for uid in (session["client_id"], session["professional_id"]):
+            await emit_to_user(uid, "scheduled_booking_changed", {"id": session["scheduled_booking_id"]})
+    return result
+
+
+async def disconnect_session(session):
+    session_id = session["service_session_id"]
+    if session.get("meeting_provider") == "agora":
         meeting_ref = session.get("meeting_ref")
         app_id = os.getenv("AGORA_APP_ID", "").strip()
         customer_id = os.getenv("AGORA_CUSTOMER_ID", "").strip()
@@ -546,4 +584,3 @@ async def end_session(session_id: str, user=Depends(current_user)):
                     "Agora credentials are missing; ended call could not be disconnected: session_id=%s",
                     session_id,
                 )
-    return result

@@ -4,6 +4,61 @@
       "collectionGroup": "service_sessions",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "client_id", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "session_type", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "client_id", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "start_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "client_id", "order": "ASCENDING" },
+        { "fieldPath": "terminal_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "professional_id", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "start_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "professional_id", "order": "ASCENDING" },
+        { "fieldPath": "terminal_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "professional_id", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "priority_at", "order": "ASCENDING" },
+        { "fieldPath": "request_expires_at", "order": "ASCENDING" },
+        { "fieldPath": "start_at", "order": "ASCENDING" },
+        { "fieldPath": "reserved_until", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "service_sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "request_expires_at", "order": "ASCENDING" }
       ]
@@ -80,5 +135,71 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "scheduled_calendars",
+      "fieldPath": "reservations",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_calendars",
+      "fieldPath": "confirmations",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_availability",
+      "fieldPath": "weekly",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_availability",
+      "fieldPath": "additional",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_availability",
+      "fieldPath": "blocked",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "booking_limits",
+      "fieldPath": "active",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "booking_limits",
+      "fieldPath": "cooldown",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "fieldPath": "request_payload",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "fieldPath": "proposal",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "fieldPath": "invitation",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "fieldPath": "cancellation_reason",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "fieldPath": "client_name",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "scheduled_bookings",
+      "fieldPath": "professional_name",
+      "indexes": []
+    }
+  ]
 }

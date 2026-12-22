@@ -42,7 +42,7 @@ function mergeMessages(existing: Msg[], incoming: Msg[]): Msg[] {
   incoming.forEach((message) => messages.set(message.id, message));
   return [...messages.values()].sort((first, second) => {
     if (!first.createdAt || !second.createdAt) return 0;
-    return compareChatPosition(first.createdAt, first.id, second.createdAt, second.id);
+    return compareChatPosition(first.createdAt, String(first.id), second.createdAt, String(second.id));
   });
 }
 

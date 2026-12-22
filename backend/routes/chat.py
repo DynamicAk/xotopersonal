@@ -1,12 +1,13 @@
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 import re
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from firebase_admin import firestore
-from google.api_core.exceptions import GoogleAPICallError
+from google.api_core.exceptions import FailedPrecondition, GoogleAPICallError
 from google.cloud.firestore_v1.base_query import FieldFilter
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +19,7 @@ from routes.professionals import approved, public_directory_accounts, public_pro
 from routes.presence import professional_presence
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["Chat"])
 conversations = db.collection("conversations")
 users = db.collection("users")
@@ -302,6 +304,22 @@ def request_chat(body: ChatRequest, user=Depends(require_roles("user"))):
     return {"conversation": conversation}
 
 
+def _unindexed_phase(query, state, status, field, direction, start, count):
+    descending = direction == "DESCENDING"
+    rows = []
+    for snapshot in read_stream(query):
+        data = snapshot.to_dict() or {}
+        value = data.get(field)
+        if data.get("request_status") != state or data.get("status") != status or not isinstance(value, datetime):
+            continue
+        rows.append(((value, snapshot.id), snapshot))
+    rows.sort(key=lambda row: row[0], reverse=descending)
+    if start is not None:
+        position = (start[0], start[1].id)
+        rows = [row for row in rows if (row[0] < position if descending else row[0] > position)]
+    return [snapshot for _, snapshot in rows[:count]]
+
+
 def _conversation_page(query, limit, cursor, *, requests_only=False):
     phases = ("requested",) if requests_only else ("requested", "accepted")
     start = None
@@ -319,16 +337,28 @@ def _conversation_page(query, limit, cursor, *, requests_only=False):
     for state in phases[phases.index(phase):]:
         direction = "ASCENDING" if state == "requested" else "DESCENDING"
         field = "requested_at" if state == "requested" else "updated_at"
+        status = "inactive" if state == "requested" else "active"
+        count = limit + 1 - len(result)
         filtered = (
             query.where(filter=FieldFilter("request_status", "==", state))
-            .where(filter=FieldFilter("status", "==", "inactive" if state == "requested" else "active"))
+            .where(filter=FieldFilter("status", "==", status))
             .order_by(field, direction=direction)
             .order_by("__name__", direction=direction)
         )
         if start is not None:
             filtered = filtered.start_after({field: start[0], "__name__": start[1]})
-            start = None
-        for snapshot in read_stream(filtered.limit(limit + 1 - len(result))):
+        try:
+            snapshots = list(read_stream(filtered.limit(count)))
+        except FailedPrecondition:
+            # The composite index from firestore.indexes.json is not deployed (or is
+            # still building). Serve the page from the single-field index instead.
+            logger.warning(
+                "Firestore index missing for conversations (%s by %s); using fallback. "
+                "Deploy backend/firestore.indexes.json to fix.", state, field,
+            )
+            snapshots = _unindexed_phase(query, state, status, field, direction, start, count)
+        start = None
+        for snapshot in snapshots:
             result.append((state, field, snapshot))
         if len(result) > limit:
             break

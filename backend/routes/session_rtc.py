@@ -26,6 +26,7 @@ from routes.auth import fresh_user
 from routes.professionals import approved
 from routes.sessions import expire_write
 from session_lifecycle import expired
+from scheduled_store import active_lock, bookings, finish_service, mark_service_connected, reconcile_service, set_call_lock
 from session_jobs import complete_call_in_transaction
 from sockets.manager import emit_to_user
 
@@ -67,6 +68,11 @@ async def confirm_session_connected(session_id: str, user=Depends(fresh_user)):
             raise HTTPException(404, "Voice session not found")
         if user["uid"] not in {session.get("client_id"), session.get("professional_id")}:
             raise HTTPException(404, "Voice session not found")
+
+        if session.get("scheduled_booking_id"):
+            # Scheduled timers are started by the signed provider join events.
+            session["call_ends_at"] = session.get("scheduled_call_ends_at")
+            return session, False, None, False
 
         media_type = session.get("session_type")
         duration_minutes = session.get("duration_minutes")
@@ -229,15 +235,19 @@ async def issue_session_token(session_id: str, user=Depends(fresh_user)):
         required_amount = pricing_snapshot.get("amount_paise")
         duration_minutes = session.get("duration_minutes")
         if (
-            type(required_amount) is not int
+            (type(required_amount) is not int and not session.get("scheduled_booking_id"))
             or type(duration_minutes) is not int
             or type(session.get("secured_amount_paise")) is not int
-            or session.get("secured_amount_paise") < required_amount
+            or session.get("secured_amount_paise") < (required_amount or 0)
         ):
             raise HTTPException(409, "Verified payment is required before joining")
         now = datetime.now(timezone.utc)
         profile_ref = profiles.document(session["professional_id"])
         profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
+        if session.get("scheduled_booking_id"):
+            session = reconcile_service(transaction, session_ref, session, profile_ref, profile, now)
+            if session["status"] not in {"accepted", "active"}:
+                return session, True
         if session.get("status") == "accepted" and expired(session, now):
             expire_write(transaction, session_ref, session, profile_ref, profile)
             session["status"] = "expired"
@@ -263,12 +273,23 @@ async def issue_session_token(session_id: str, user=Depends(fresh_user)):
             and isinstance(session.get("call_ends_at"), datetime)
             and session["call_ends_at"] > now
         )
+        if is_completed_with_time_remaining:
+            reservation = profile.get("reservation") or {}
+            if (reservation.get("service_session_id") not in {None, session_id}
+                    or any(active_lock(uid, transaction, now, exclude=session_id)
+                           for uid in (session["client_id"], session["professional_id"]))):
+                raise HTTPException(409, "Another call is already active")
+            for uid in (session["client_id"], session["professional_id"]):
+                set_call_lock(transaction, uid, session_id, session["call_ends_at"], rejoin=True)
+
         if not is_completed_with_time_remaining:
             reservation = profile.get("reservation")
             if not isinstance(reservation, dict):
                 reservation = {}
             if reservation.get("service_session_id") != session_id:
                 raise HTTPException(409, "The professional is not reserved for this voice session")
+        if session.get("scheduled_booking_id"):
+            return session, False
         if session.get("status") == "accepted":
             transaction.update(
                 session_ref,
@@ -304,7 +325,29 @@ async def issue_session_token(session_id: str, user=Depends(fresh_user)):
         return session, False
 
     try:
-        app_id, certificate, ttl_seconds = _token_settings()
+        try:
+            app_id, certificate, ttl_seconds = _token_settings()
+        except HTTPException:
+            @transactional
+            def record_failure(transaction):
+                session = read_document(session_ref, transaction=transaction).to_dict() or {}
+                if not session.get("scheduled_booking_id") or session.get("status") != "accepted":
+                    return None
+                if user["uid"] not in {session["client_id"], session["professional_id"]}:
+                    raise HTTPException(404, "Voice session not found")
+                profile_ref = profiles.document(session["professional_id"])
+                profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
+                now = datetime.now(timezone.utc)
+                if session["scheduled_join_deadline"] <= now:
+                    return reconcile_service(transaction, session_ref, session, profile_ref, profile, now)
+                return finish_service(transaction, session_ref, session, profile_ref, profile, now,
+                                      reason="rtc_configuration_unavailable", failed=True)
+
+            result = record_failure(db.transaction())
+            if result:
+                for participant in (result["client_id"], result["professional_id"]):
+                    await emit_to_user(participant, "scheduled_booking_changed", {"id": result["scheduled_booking_id"]})
+            raise
         session, expired_session = prepare_token(db.transaction())
         media_type = session["session_type"]
         channel_name = channel_name_for(session_id, media_type)
@@ -329,12 +372,12 @@ async def issue_session_token(session_id: str, user=Depends(fresh_user)):
 
     now = datetime.now(timezone.utc)
     if session.get("status") == "accepted":
-        join_deadline = (session.get("additional_data") or {}).get("day3_deadline")
+        join_deadline = session.get("scheduled_join_deadline") or (session.get("additional_data") or {}).get("day3_deadline")
         if not isinstance(join_deadline, datetime):
             raise HTTPException(409, "The call join deadline is unavailable")
         remaining = int((join_deadline - now).total_seconds())
     else:
-        call_ends_at = session.get("call_ends_at")
+        call_ends_at = session.get("scheduled_call_ends_at") or session.get("call_ends_at")
         if not isinstance(call_ends_at, datetime):
             raise HTTPException(409, "The call end time is unavailable")
         remaining = int((call_ends_at - now).total_seconds())
@@ -499,6 +542,34 @@ async def agora_webhook(request: Request):
         ended = False
         kick_info = None
         participants: tuple = ()
+        if session.get("scheduled_booking_id"):
+            profile_ref = profiles.document(session["professional_id"])
+            profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
+            current = reconcile_service(transaction, session_ref, session, profile_ref, profile, now)
+            started = False
+            if current["status"] == "active":
+                if both_connected and session.get("reconnect_deadline_at"):
+                    updates["reconnect_deadline_at"] = None
+                elif event_type == 108 and not session.get("reconnect_deadline_at"):
+                    updates["reconnect_deadline_at"] = now + timedelta(minutes=2)
+                if "reconnect_deadline_at" in updates:
+                    transaction.update(bookings.document(session["scheduled_booking_id"]), {
+                        "reconnect_deadline_at": updates["reconnect_deadline_at"], "updated_at": now,
+                    })
+            elif current["status"] == "accepted" and both_connected:
+                from routes.scheduled import eligible
+                if (profile.get("reservation") or {}).get("service_session_id") != session_ref.id:
+                    return False
+                eligible(session["client_id"], session["professional_id"], session["session_type"], transaction)
+                updates.update(mark_service_connected(transaction, session_ref, session, profile_ref, profile, now))
+                started = True
+            if current["status"] in {"accepted", "active"}:
+                transaction.update(session_ref, updates)
+            transaction.create(event_ref, {"processed_at": now, "service_session_id": session_ref.id})
+            return {"started": started, "ended": current["status"] in {"completed", "expired"},
+                    "participants": participant_ids, "scheduled": session["scheduled_booking_id"],
+                    "status": "active" if started else current["status"]}
+
         if session.get("status") == "active" and event_type == 108:
             profile_ref = profiles.document(session.get("professional_id", ""))
             profile = read_document(profile_ref, transaction=transaction).to_dict() or {}
@@ -641,6 +712,20 @@ async def agora_webhook(request: Request):
 
     # If the call ended because a participant left, notify both participants
     # and kick the remaining one from the Agora channel.
+    if result.get("scheduled"):
+        for participant in result["participants"]:
+            if result["started"] or result["ended"]:
+                await emit_to_user(participant, "scheduled_booking_changed", {"id": result["scheduled"]})
+                await emit_to_user(participant, "voice_call_status", {
+                    "session_id": session_ref.id, "status": result["status"],
+                })
+        if result["ended"]:
+            from routes.sessions import disconnect_session
+            await disconnect_session({
+                "service_session_id": session_ref.id, "meeting_provider": "agora", "meeting_ref": channel_name,
+            })
+        return {"status": "accepted"}
+
     if result.get("ended"):
         payload = {"session_id": session_ref.id, "status": "completed"}
         for participant in result.get("participants") or ():

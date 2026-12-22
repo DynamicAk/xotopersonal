@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronRight, MessageSquare, Phone, Video } from "lucide-react";
 import "@/app/rise.css";
+import { DurationPicker } from "@/components/companions/DurationPicker";
 import { PersonLine, PersonPhoto } from "@/components/companions/PersonCard";
+import { cta } from "@/components/shared/ui";
 import type { ChatProfessional } from "@/services/chat";
 
 export type Way = "chat" | "audio" | "video";
@@ -27,9 +29,9 @@ export function PersonSheet({ person, busy, problem, disabled, onWay, as: Title 
   disabled?: boolean;
   onWay: (way: Way, duration: number) => void;
 }) {
-  const [duration, setDuration] = useState("15");
-  const minutes = Number(duration);
-  const validDuration = /^\d{1,3}$/.test(duration) && minutes >= 1 && minutes <= 180;
+  const [minutes, setMinutes] = useState<number | null>(15);
+  const [open, setOpen] = useState<Way | null>(null); // the call row showing its length tiles
+  const panel = useId();
   const Sub = Title === "h1" ? "h2" : "h3";
   const first = person.display_name.split(" ")[0];
   const offered: Record<Way, boolean> = { chat: true, audio: person.audio_call_enabled, video: person.video_call_enabled };
@@ -44,30 +46,34 @@ export function PersonSheet({ person, busy, problem, disabled, onWay, as: Title 
       </div>
       <section aria-labelledby="ways" className="space-y-3">
         <Sub id="ways" className="text-lg font-semibold md:text-xl">How would you like to talk to {first}?</Sub>
-        {(offered.audio || offered.video) && (
-          <label className="flex items-center gap-2 text-sm font-medium">
-            Call duration (minutes)
-            <input className="w-20 rounded-lg border border-input px-2 py-1" type="number"
-              min={1} max={180} value={duration} disabled={disabled || !!busy}
-              onChange={(event) => setDuration(event.target.value)} />
-          </label>
-        )}
         <ul className="space-y-3">
           {WAYS.map(({ way, title, icon: Icon, line }) => {
             const on = offered[way];
             const primary = way === "chat";
             const sending = busy === way;
+            const expanded = !primary && on && open === way;
+            const name = title.toLowerCase();
             return (
               <li key={way}>
-                <button type="button" disabled={!on || disabled || !!busy || (!primary && !validDuration)} onClick={() => onWay(way, minutes)}
-                  className={`${row} ${on ? (primary ? "border-pop-ink bg-pop-ink text-white" : "border-border bg-card hover:border-pop-ink") : "border-border bg-muted text-muted-foreground"}`}>
+                {/* Chat is one tap. A call opens its row first, so the length is chosen on purpose, never defaulted. */}
+                <button type="button" disabled={!on || disabled || !!busy} aria-expanded={!primary && on ? expanded : undefined} aria-controls={expanded ? `${panel}-${way}` : undefined}
+                  onClick={() => (primary ? onWay(way, 0) : setOpen(expanded ? null : way))}
+                  className={`${row} ${on ? (primary ? "border-pop-ink bg-pop-ink text-white" : `bg-card hover:border-pop-ink ${expanded ? "border-pop-ink" : "border-border"}`) : "border-border bg-muted text-muted-foreground"}`}>
                   <span aria-hidden className={`grid size-11 shrink-0 place-items-center rounded-full ${on ? (primary ? "bg-pop-sun text-pop-ink" : "bg-pop-sun/40 text-pop-ink") : "bg-background"}`}><Icon className="size-5" /></span>
                   <span className="min-w-0 flex-1">
                     <span className="block font-bold">{sending ? "Sending…" : title}</span>
-                    <span className={`block text-sm ${on && primary ? "text-white/85" : "text-muted-foreground"}`}>{on ? line : `${first} does not take ${title.toLowerCase()}s.`}</span>
+                    <span className={`block text-sm ${on && primary ? "text-white/85" : "text-muted-foreground"}`}>{on ? line : `${first} does not take ${name}s.`}</span>
                   </span>
-                  {on && <ChevronRight aria-hidden className="size-5 shrink-0 transition-transform duration-200 group-enabled:group-hover:translate-x-0.5 motion-reduce:transition-none" />}
+                  {on && <ChevronRight aria-hidden className={`size-5 shrink-0 transition-transform duration-200 group-enabled:group-hover:translate-x-0.5 motion-reduce:transition-none ${expanded ? "rotate-90 group-enabled:group-hover:translate-x-0" : ""}`} />}
                 </button>
+                {expanded && (
+                  <div id={`${panel}-${way}`} className="mt-2 space-y-4 rounded-2xl border border-border bg-card p-4 motion-safe:transition-[opacity,translate] motion-safe:duration-200 motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] starting:-translate-y-1 starting:opacity-0">
+                    <DurationPicker value={minutes} onChange={setMinutes} disabled={disabled || !!busy} label={`How long should the ${name} run?`} />
+                    <button type="button" className={cta} disabled={minutes === null || disabled || !!busy} onClick={() => minutes !== null && onWay(way, minutes)}>
+                      {sending ? "Sending…" : minutes === null ? "Enter minutes to continue" : `Request ${name} · ${minutes} min`}
+                    </button>
+                  </div>
+                )}
               </li>
             );
           })}
